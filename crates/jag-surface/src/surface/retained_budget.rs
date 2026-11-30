@@ -1,5 +1,10 @@
-//! Retina windows can have a visible layer working set larger than 32 MiB.
-//! Grow the Mac default from observed demand; explicit budgets stay authoritative.
+//! Retina windows can have a visible layer working set larger than 32 MiB, and
+//! so can phones: mobile web composition keeps layers in `Rgba16Float` (8 bytes
+//! a pixel), and every clip splits a page into its own tile runs. A 720×1600
+//! Android screen of list rows needed ~110–140 layers a frame; at 32 MiB the
+//! LRU evicted 35–60 of them every frame and re-rasterized them the next
+//! (1.1–1.8 Mpx a frame, 170–410 ms of CPU). Grow the default from observed
+//! demand on those platforms; explicit budgets stay authoritative.
 use std::collections::HashMap;
 
 use jag_draw::ExternalTextureId;
@@ -17,7 +22,11 @@ impl Default for RetainedBudget {
     fn default() -> Self {
         Self {
             bytes: DEFAULT_BYTES,
-            adaptive: cfg!(target_os = "macos"),
+            adaptive: cfg!(any(
+                target_os = "macos",
+                target_os = "android",
+                target_os = "ios"
+            )),
             requested: HashMap::new(),
         }
     }
