@@ -27,6 +27,100 @@ type GlyphDraw = (
     Option<crate::Rect>,
 );
 
+/// Side of the square glyph atlas each `PassManager` owns. A render packs its
+/// glyph masks from (0,0) and uploads them once, so the atlas only holds one
+/// render's glyphs — at most a screen of text. On phones 2048² RGBA8 is 16 MB
+/// instead of 64 MB, and web composition keeps two pass managers alive.
+pub(crate) const TEXT_ATLAS_SIZE: u32 = if cfg!(any(target_os = "android", target_os = "ios")) {
+    2048
+} else {
+    4096
+};
+
+/// Left-to-right row packing of one render's glyph masks.
+#[derive(Default)]
+struct AtlasPacker {
+    cursor_x: u32,
+    cursor_y: u32,
+    row_height: u32,
+    max_x: u32,
+    max_y: u32,
+}
+
+impl AtlasPacker {
+    /// Where a `w`×`h` glyph goes, or `None` once the atlas is full; that
+    /// glyph is then skipped rather than written past the texture.
+    fn place(&mut self, w: u32, h: u32) -> Option<[u32; 2]> {
+        if w >= TEXT_ATLAS_SIZE || h > TEXT_ATLAS_SIZE {
+            return None;
+        }
+        if self.cursor_x + w >= TEXT_ATLAS_SIZE {
+            self.cursor_x = 0;
+            self.cursor_y += self.row_height;
+            self.row_height = 0;
+        }
+        if self.cursor_y + h > TEXT_ATLAS_SIZE {
+            return None;
+        }
+        let at = [self.cursor_x, self.cursor_y];
+        self.row_height = self.row_height.max(h);
+        self.max_x = self.max_x.max(at[0] + w);
+        self.max_y = self.max_y.max(at[1] + h);
+        self.cursor_x += w;
+        Some(at)
+    }
+
+    fn uv(at: [u32; 2], w: u32, h: u32) -> [f32; 4] {
+        let size = TEXT_ATLAS_SIZE as f32;
+        [
+            at[0] as f32 / size,
+            at[1] as f32 / size,
+            (at[0] + w) as f32 / size,
+            (at[1] + h) as f32 / size,
+        ]
+    }
+}
+
+/// Copy a glyph's RGBA8 mask into the CPU-side atlas image at `at`.
+fn copy_glyph(upload: &mut Vec<u8>, at: [u32; 2], w: u32, h: u32, data: &[u8]) {
+    let stride = TEXT_ATLAS_SIZE as usize * 4;
+    let glyph_row = w as usize * 4;
+    let x = at[0] as usize * 4;
+    let needed = (at[1] as usize + h as usize) * stride;
+    if upload.len() < needed {
+        upload.resize(needed, 0);
+    }
+    for row in 0..h as usize {
+        let src = row * glyph_row;
+        let dst = (at[1] as usize + row) * stride + x;
+        if src + glyph_row <= data.len() {
+            upload[dst..dst + glyph_row].copy_from_slice(&data[src..src + glyph_row]);
+        }
+    }
+}
+
+/// Upload the part of the atlas this render packed, in one write. One write
+/// per glyph made wgpu allocate a staging buffer per glyph, and full-width
+/// rows copied a whole atlas row for a tile holding a few words.
+fn upload_packed(queue: &wgpu::Queue, atlas: &wgpu::Texture, upload: &[u8], packer: &AtlasPacker) {
+    if packer.max_x == 0 || packer.max_y == 0 {
+        return;
+    }
+    let stride = TEXT_ATLAS_SIZE as usize * 4;
+    let len = packer.max_y as usize * stride;
+    if upload.len() < len {
+        return;
+    }
+    upload_texture_2d(
+        queue,
+        atlas,
+        [0, 0],
+        [packer.max_x, packer.max_y],
+        stride as u32,
+        &upload[..len],
+    );
+}
+
 #[allow(clippy::type_complexity, clippy::let_and_return)]
 impl PassManager {
     pub(super) fn prep_text_direct(
@@ -72,11 +166,7 @@ impl PassManager {
 
         // Prepare text rendering data before render pass
         let text_groups = if !glyph_draws.is_empty() {
-            let mut atlas_cursor_x = 0u32;
-            let mut atlas_cursor_y = 0u32;
-            let mut next_row_height = 0u32;
-            let mut atlas_max_x = 0u32;
-            let mut atlas_max_y = 0u32;
+            let mut packer = AtlasPacker::default();
             let mut all_text_groups: Vec<(i32, Option<crate::Rect>, Vec<TextQuadVtx>)> = Vec::new();
 
             // Process each (z-index, clip) group
@@ -96,30 +186,11 @@ impl PassManager {
                     }
                     local_idx += 1;
 
-                    if atlas_cursor_x + w >= 4096 {
-                        atlas_cursor_x = 0;
-                        atlas_cursor_y += next_row_height;
-                        next_row_height = 0;
-                    }
-                    next_row_height = next_row_height.max(h);
-
-                    // Track maximum atlas region used for clearing next frame
-                    atlas_max_x = atlas_max_x.max(atlas_cursor_x + w);
-                    atlas_max_y = atlas_max_y.max(atlas_cursor_y + h);
-
-                    upload_texture_2d(
-                        queue,
-                        &self.text_mask_atlas,
-                        [atlas_cursor_x, atlas_cursor_y],
-                        [w, h],
-                        w * 4,
-                        data.as_ref(),
-                    );
-
-                    let u0 = atlas_cursor_x as f32 / 4096.0;
-                    let v0 = atlas_cursor_y as f32 / 4096.0;
-                    let u1 = (atlas_cursor_x + w) as f32 / 4096.0;
-                    let v1 = (atlas_cursor_y + h) as f32 / 4096.0;
+                    let Some(at) = packer.place(w, h) else {
+                        continue;
+                    };
+                    copy_glyph(&mut self.text_atlas_upload, at, w, h, data.as_ref());
+                    let [u0, v0, u1, v1] = AtlasPacker::uv(at, w, h);
 
                     // Glyph masks are rasterized at *physical* pixel size. To avoid
                     // scaling them again during composition, convert their size into
@@ -130,7 +201,7 @@ impl PassManager {
 
                     if local_idx == 1 {
                         // eprintln!("        📐 Atlas pos: cursor=({}, {}), uv=[{:.4}, {:.4}] to [{:.4}, {:.4}]",
-                        //     atlas_cursor_x, atlas_cursor_y, u0, v0, u1, v1);
+                        //     at[0], at[1], u0, v0, u1, v1);
                     }
 
                     vertices.extend_from_slice(&[
@@ -155,8 +226,6 @@ impl PassManager {
                             color: [color.r, color.g, color.b, color.a],
                         },
                     ]);
-
-                    atlas_cursor_x += w;
                 }
 
                 // Store vertices for this (z-index, clip) group
@@ -164,6 +233,13 @@ impl PassManager {
                     all_text_groups.push((*z_index, tg.clip, vertices));
                 }
             }
+
+            upload_packed(
+                queue,
+                &self.text_mask_atlas,
+                &self.text_atlas_upload,
+                &packer,
+            );
 
             // Create buffers and bind groups for each text group
             // eprintln!("🔧 all_text_groups.len() = {}", all_text_groups.len());
@@ -218,8 +294,8 @@ impl PassManager {
             }
 
             // Store atlas usage for next frame's clearing
-            self.prev_atlas_max_x = atlas_max_x;
-            self.prev_atlas_max_y = atlas_max_y;
+            self.prev_atlas_max_x = packer.max_x;
+            self.prev_atlas_max_y = packer.max_y;
 
             text_resources
         } else {
@@ -264,13 +340,7 @@ impl PassManager {
 
         // Prepare text rendering data (same as direct path)
         let text_groups_off = if !glyph_draws.is_empty() {
-            let mut atlas_cursor_x = 0u32;
-            let mut atlas_cursor_y = 0u32;
-            let mut next_row_height = 0u32;
-            let mut atlas_max_x = 0u32;
-            let mut atlas_max_y = 0u32;
-            let atlas_width = 4096usize;
-            let atlas_row_stride = atlas_width * 4;
+            let mut packer = AtlasPacker::default();
             let mut all_text_groups: Vec<(i32, Option<crate::Rect>, Vec<TextQuadVtx>)> = Vec::new();
 
             // Process each (z-index, clip) group
@@ -283,45 +353,11 @@ impl PassManager {
                 for (_idx, origin, glyph, color) in glyphs.iter() {
                     let (w, h, data) = glyph_mask_for_atlas(&glyph.mask, force_grayscale);
 
-                    if atlas_cursor_x + w >= 4096 {
-                        atlas_cursor_x = 0;
-                        atlas_cursor_y += next_row_height;
-                        next_row_height = 0;
-                    }
-                    next_row_height = next_row_height.max(h);
-
-                    // Track maximum atlas region used for clearing next frame
-                    atlas_max_x = atlas_max_x.max(atlas_cursor_x + w);
-                    atlas_max_y = atlas_max_y.max(atlas_cursor_y + h);
-
-                    let glyph_width_bytes = (w as usize) * 4;
-                    let dst_x_bytes = (atlas_cursor_x as usize) * 4;
-                    let dst_y = atlas_cursor_y as usize;
-                    let rows = h as usize;
-                    let required_len = (dst_y + rows)
-                        .saturating_mul(atlas_row_stride)
-                        .min(atlas_row_stride * atlas_width);
-                    if self.text_atlas_upload.len() < required_len {
-                        self.text_atlas_upload.resize(required_len, 0);
-                    }
-                    let glyph_data = data.as_ref();
-                    for row in 0..rows {
-                        let src_start = row * glyph_width_bytes;
-                        let dst_start = (dst_y + row) * atlas_row_stride + dst_x_bytes;
-                        let dst_end = dst_start + glyph_width_bytes;
-                        if dst_end <= self.text_atlas_upload.len()
-                            && src_start + glyph_width_bytes <= glyph_data.len()
-                        {
-                            self.text_atlas_upload[dst_start..dst_end].copy_from_slice(
-                                &glyph_data[src_start..src_start + glyph_width_bytes],
-                            );
-                        }
-                    }
-
-                    let u0 = atlas_cursor_x as f32 / 4096.0;
-                    let v0 = atlas_cursor_y as f32 / 4096.0;
-                    let u1 = (atlas_cursor_x + w) as f32 / 4096.0;
-                    let v1 = (atlas_cursor_y + h) as f32 / 4096.0;
+                    let Some(at) = packer.place(w, h) else {
+                        continue;
+                    };
+                    copy_glyph(&mut self.text_atlas_upload, at, w, h, data.as_ref());
+                    let [u0, v0, u1, v1] = AtlasPacker::uv(at, w, h);
 
                     // Convert glyph bitmap size from physical pixels into logical
                     // scene units so that the viewport scale maps them back to
@@ -351,8 +387,6 @@ impl PassManager {
                             color: [color.r, color.g, color.b, color.a],
                         },
                     ]);
-
-                    atlas_cursor_x += w;
                 }
 
                 // Store vertices for this (z-index, clip) group
@@ -361,20 +395,12 @@ impl PassManager {
                 }
             }
 
-            if atlas_max_y > 0 {
-                let upload_height = atlas_max_y.min(4096);
-                let upload_len = (upload_height as usize) * atlas_row_stride;
-                if self.text_atlas_upload.len() >= upload_len {
-                    upload_texture_2d(
-                        queue,
-                        &self.text_mask_atlas,
-                        [0, 0],
-                        [4096, upload_height],
-                        atlas_row_stride as u32,
-                        &self.text_atlas_upload[..upload_len],
-                    );
-                }
-            }
+            upload_packed(
+                queue,
+                &self.text_mask_atlas,
+                &self.text_atlas_upload,
+                &packer,
+            );
 
             // Create buffers and bind groups for each text group
             let mut text_resources: Vec<(
@@ -422,8 +448,8 @@ impl PassManager {
             }
 
             // Store atlas usage for next frame's clearing
-            self.prev_atlas_max_x = atlas_max_x;
-            self.prev_atlas_max_y = atlas_max_y;
+            self.prev_atlas_max_x = packer.max_x;
+            self.prev_atlas_max_y = packer.max_y;
 
             text_resources
         } else {
