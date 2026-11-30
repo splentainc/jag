@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use crate::gpu_texture::{Texture2dSpec, create_default_texture_view, create_texture_2d};
@@ -31,11 +31,87 @@ pub struct BufKey {
     pub usage: wgpu::BufferUsages,
 }
 
+/// Idle pooled textures are kept up to this many bytes, oldest released first
+/// out. Render targets are pooled by exact size and every effect layer renders
+/// at its own size, so an unbounded pool kept a colour and depth target for
+/// every layer size ever drawn: on Android it grew from 27 MB to 65 MB (and on)
+/// within a minute of scrolling one list.
+const MAX_IDLE_TEXTURE_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Simple render allocator with basic pooling for textures and buffers.
 pub struct RenderAllocator {
     device: Arc<wgpu::Device>,
-    texture_pool: HashMap<TexKey, Vec<wgpu::Texture>>,
+    texture_pool: IdlePool<wgpu::Texture>,
     buffer_pool: HashMap<BufKey, Vec<wgpu::Buffer>>,
+}
+
+/// Idle items by key, bounded in bytes; the oldest released are dropped first.
+struct IdlePool<T> {
+    by_key: HashMap<TexKey, Vec<T>>,
+    /// One entry per idle item, in release order.
+    order: VecDeque<TexKey>,
+    bytes: u64,
+    max_bytes: u64,
+}
+
+impl<T> IdlePool<T> {
+    fn new(max_bytes: u64) -> Self {
+        Self {
+            by_key: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            max_bytes,
+        }
+    }
+
+    /// The most recently released item for `key`, if any.
+    fn take(&mut self, key: TexKey) -> Option<T> {
+        let item = self.by_key.get_mut(&key)?.pop()?;
+        if let Some(index) = self.order.iter().rposition(|queued| *queued == key) {
+            self.order.remove(index);
+        }
+        self.bytes = self.bytes.saturating_sub(texture_bytes(&key));
+        Some(item)
+    }
+
+    /// Keep `item` for reuse, then drop the oldest idle items until the pool is
+    /// back within its byte bound. Returns how many were dropped.
+    fn put(&mut self, key: TexKey, item: T) -> usize {
+        self.by_key.entry(key).or_default().push(item);
+        self.order.push_back(key);
+        self.bytes += texture_bytes(&key);
+        let mut dropped = 0;
+        while self.bytes > self.max_bytes {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(items) = self.by_key.get_mut(&oldest)
+                && !items.is_empty()
+            {
+                items.remove(0);
+                if items.is_empty() {
+                    self.by_key.remove(&oldest);
+                }
+                self.bytes = self.bytes.saturating_sub(texture_bytes(&oldest));
+                dropped += 1;
+            }
+        }
+        dropped
+    }
+}
+
+/// Memory a pooled texture holds: texel size × pixels. (`target_pixel_byte_cost`
+/// is WebGPU's attachment limit cost — 8 for RGBA8 — not storage.)
+fn texture_bytes(key: &TexKey) -> u64 {
+    let per_pixel = key
+        .format
+        .block_copy_size(None)
+        .or_else(|| {
+            key.format
+                .block_copy_size(Some(wgpu::TextureAspect::DepthOnly))
+        })
+        .unwrap_or(4);
+    u64::from(key.width) * u64::from(key.height) * u64::from(per_pixel)
 }
 
 fn pooled_buffer_size(size: u64) -> u64 {
@@ -52,7 +128,7 @@ impl RenderAllocator {
     pub fn new(device: Arc<wgpu::Device>) -> Self {
         Self {
             device,
-            texture_pool: HashMap::new(),
+            texture_pool: IdlePool::new(MAX_IDLE_TEXTURE_BYTES),
             buffer_pool: HashMap::new(),
         }
     }
@@ -66,8 +142,7 @@ impl RenderAllocator {
     }
 
     pub fn allocate_texture(&mut self, key: TexKey) -> OwnedTexture {
-        let entry = self.texture_pool.entry(key).or_default();
-        let texture = entry.pop().unwrap_or_else(|| {
+        let texture = self.texture_pool.take(key).unwrap_or_else(|| {
             create_texture_2d(
                 &self.device,
                 "alloc:tex",
@@ -84,10 +159,8 @@ impl RenderAllocator {
     }
 
     pub fn release_texture(&mut self, tex: OwnedTexture) {
-        self.texture_pool
-            .entry(tex.key)
-            .or_default()
-            .push(tex.texture);
+        // A dropped texture is freed once the GPU has finished with it.
+        self.texture_pool.put(tex.key, tex.texture);
     }
 
     pub fn allocate_buffer(&mut self, key: BufKey) -> OwnedBuffer {
@@ -107,5 +180,62 @@ impl RenderAllocator {
             .entry(buf.key)
             .or_default()
             .push(buf.buffer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(width: u32, height: u32) -> TexKey {
+        TexKey {
+            width,
+            height,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        }
+    }
+
+    #[test]
+    fn idle_textures_are_reused_by_exact_key() {
+        let mut pool = IdlePool::new(u64::MAX);
+        pool.put(key(64, 64), 1u32);
+        assert_eq!(pool.take(key(64, 32)), None);
+        assert_eq!(pool.take(key(64, 64)), Some(1));
+        assert_eq!(pool.take(key(64, 64)), None);
+        assert_eq!(pool.bytes, 0);
+    }
+
+    #[test]
+    fn a_stream_of_distinct_sizes_stays_within_the_byte_bound() {
+        // One 100×100 RGBA8 target is 40,000 bytes; allow two.
+        let mut pool = IdlePool::new(80_000);
+        let mut dropped = 0;
+        for size in 100..200 {
+            dropped += pool.put(key(size, 100), size);
+        }
+        assert!(pool.bytes <= 80_000, "pool holds {} bytes", pool.bytes);
+        assert_eq!(
+            pool.order.len(),
+            pool.by_key.values().map(Vec::len).sum::<usize>()
+        );
+        assert!(dropped >= 98);
+        // The newest survive; the oldest went first.
+        assert_eq!(pool.take(key(199, 100)), Some(199));
+        assert_eq!(pool.take(key(100, 100)), None);
+    }
+
+    #[test]
+    fn taking_keeps_the_release_order_consistent() {
+        let mut pool = IdlePool::new(u64::MAX);
+        pool.put(key(10, 10), 1u32);
+        pool.put(key(20, 20), 2);
+        pool.put(key(10, 10), 3);
+        assert_eq!(pool.take(key(10, 10)), Some(3));
+        assert_eq!(pool.order, VecDeque::from([key(10, 10), key(20, 20)]));
+        assert_eq!(
+            pool.bytes,
+            texture_bytes(&key(10, 10)) + texture_bytes(&key(20, 20))
+        );
     }
 }
