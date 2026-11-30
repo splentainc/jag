@@ -19,6 +19,7 @@ wgpu = { workspace = true }
 palette = { workspace = true }
 bytemuck = { workspace = true }
 anyhow = { workspace = true }
+log = "0.4"
 thiserror = { workspace = true }
 jag-shaders = { path = "../jag-shaders", version = "0.1.2" }
 fontdue = { workspace = true }

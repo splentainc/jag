@@ -45,21 +45,34 @@ struct AtlasPacker {
     row_height: u32,
     max_x: u32,
     max_y: u32,
+    /// Glyphs that did not fit and were not drawn.
+    dropped: u32,
 }
+
+/// Renders that overflowed the atlas, for throttling the warning.
+static OVERFLOWED_RENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl AtlasPacker {
     /// Where a `w`×`h` glyph goes, or `None` once the atlas is full; that
-    /// glyph is then skipped rather than written past the texture.
+    /// glyph is then skipped (and counted) rather than written past the texture.
     fn place(&mut self, w: u32, h: u32) -> Option<[u32; 2]> {
-        if w >= TEXT_ATLAS_SIZE || h > TEXT_ATLAS_SIZE {
+        self.place_in(TEXT_ATLAS_SIZE, w, h)
+    }
+
+    /// `place` for an atlas `size` pixels square. A glyph that exactly fills the
+    /// rest of a row or column fits.
+    fn place_in(&mut self, size: u32, w: u32, h: u32) -> Option<[u32; 2]> {
+        if w > size || h > size {
+            self.dropped += 1;
             return None;
         }
-        if self.cursor_x + w >= TEXT_ATLAS_SIZE {
+        if self.cursor_x + w > size {
             self.cursor_x = 0;
             self.cursor_y += self.row_height;
             self.row_height = 0;
         }
-        if self.cursor_y + h > TEXT_ATLAS_SIZE {
+        if self.cursor_y + h > size {
+            self.dropped += 1;
             return None;
         }
         let at = [self.cursor_x, self.cursor_y];
@@ -68,6 +81,24 @@ impl AtlasPacker {
         self.max_y = self.max_y.max(at[1] + h);
         self.cursor_x += w;
         Some(at)
+    }
+
+    /// Say when this render lost glyphs to a full atlas, instead of text just
+    /// disappearing. The first few overflows are logged, then one in a thousand,
+    /// so a page that keeps overflowing cannot flood the log.
+    fn report_dropped(&self) {
+        if self.dropped == 0 {
+            return;
+        }
+        let renders = OVERFLOWED_RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if renders < 5 || renders % 1000 == 0 {
+            log::warn!(
+                "jag text atlas ({0}x{0}) is full: {1} glyph(s) were not drawn in one render ({2} overflowing renders so far)",
+                TEXT_ATLAS_SIZE,
+                self.dropped,
+                renders + 1,
+            );
+        }
     }
 
     fn uv(at: [u32; 2], w: u32, h: u32) -> [f32; 4] {
@@ -234,6 +265,7 @@ impl PassManager {
                 }
             }
 
+            packer.report_dropped();
             upload_packed(
                 queue,
                 &self.text_mask_atlas,
@@ -395,6 +427,7 @@ impl PassManager {
                 }
             }
 
+            packer.report_dropped();
             upload_packed(
                 queue,
                 &self.text_mask_atlas,
@@ -456,5 +489,66 @@ impl PassManager {
             Vec::new()
         };
         text_groups_off
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glyphs_that_exactly_fill_a_row_or_column_fit() {
+        let mut packer = AtlasPacker::default();
+        assert_eq!(packer.place_in(10, 4, 3), Some([0, 0]));
+        assert_eq!(
+            packer.place_in(10, 6, 3),
+            Some([4, 0]),
+            "exactly fills the row"
+        );
+        assert_eq!(
+            packer.place_in(10, 10, 7),
+            Some([0, 3]),
+            "wraps, exactly fills the column"
+        );
+        assert_eq!(packer.dropped, 0);
+        assert_eq!([packer.max_x, packer.max_y], [10, 10]);
+    }
+
+    #[test]
+    fn a_full_atlas_skips_and_counts_glyphs() {
+        let mut packer = AtlasPacker::default();
+        assert_eq!(packer.place_in(10, 10, 6), Some([0, 0]));
+        assert_eq!(packer.place_in(10, 10, 5), None, "only 4 rows left");
+        assert_eq!(packer.place_in(10, 11, 1), None, "wider than the atlas");
+        assert_eq!(packer.place_in(10, 1, 11), None, "taller than the atlas");
+        assert_eq!(packer.dropped, 3);
+        // A smaller glyph that still fits below is placed.
+        assert_eq!(packer.place_in(10, 5, 4), Some([0, 6]));
+    }
+
+    #[test]
+    fn uv_maps_a_placed_glyph_into_the_unit_square() {
+        let size = TEXT_ATLAS_SIZE as f32;
+        assert_eq!(
+            AtlasPacker::uv([0, 0], TEXT_ATLAS_SIZE, TEXT_ATLAS_SIZE),
+            [0.0, 0.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            AtlasPacker::uv([8, 16], 8, 16),
+            [8.0 / size, 16.0 / size, 16.0 / size, 32.0 / size]
+        );
+    }
+
+    #[test]
+    fn copy_glyph_writes_rows_at_the_atlas_stride() {
+        let mut upload = Vec::new();
+        // A 2x2 RGBA glyph at (1, 1).
+        let data: Vec<u8> = (1..=16).collect();
+        copy_glyph(&mut upload, [1, 1], 2, 2, &data);
+        let stride = TEXT_ATLAS_SIZE as usize * 4;
+        assert_eq!(upload.len(), 3 * stride);
+        assert_eq!(&upload[stride + 4..stride + 12], &data[0..8]);
+        assert_eq!(&upload[2 * stride + 4..2 * stride + 12], &data[8..16]);
+        assert!(upload[..stride].iter().all(|&byte| byte == 0));
     }
 }
