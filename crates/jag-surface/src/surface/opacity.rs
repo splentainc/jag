@@ -133,6 +133,7 @@ impl JagSurface {
         // of retaining one new registration per effect per repaint. Cached
         // scroll-only frames do not enter this path and keep their views.
         self.next_synthetic_external_texture_id = SYNTHETIC_EXTERNAL_TEXTURE_ID_START;
+        self.allocator.begin_frame();
         self.retained_layers.begin_frame();
         self.scroll_tiles.begin_frame();
         self.pass.clear_compositor_textures();

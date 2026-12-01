@@ -32,7 +32,7 @@ pub struct BufKey {
 }
 
 /// Idle pooled textures are kept up to this many bytes, or [`LARGEST_TEXTURES_KEPT`]
-/// times the largest texture the pool has been handed, whichever is larger; the
+/// times the largest texture now idle, whichever is larger; the
 /// oldest released go first. Render targets are pooled by exact size and every
 /// effect layer renders at its own size, so an unbounded pool kept a colour and
 /// depth target for every layer size ever drawn: on Android it grew from 27 MB to
@@ -42,8 +42,14 @@ const MIN_IDLE_TEXTURE_BYTES: u64 = 32 * 1024 * 1024;
 /// Room for a full-screen colour target, its same-size snapshot and a depth
 /// target to stay idle together. A flat 32 MiB could not hold two 1080x2400
 /// Rgba16Float targets (19.8 MiB each), so one was evicted and recreated every
-/// frame; scaling with the largest texture seen also covers Retina and 4K.
+/// frame; scaling with the largest idle texture also covers Retina and 4K.
 const LARGEST_TEXTURES_KEPT: u64 = 3;
+
+/// An idle texture not taken back within this many frames is dropped. Targets
+/// a page reuses every frame never get this old; a one-off texture (a large
+/// effect layer drawn once) does, and with it goes the raised byte bound it
+/// brought, which otherwise held three times its size for the life of the app.
+const IDLE_TEXTURE_FRAMES: u64 = 240;
 
 /// Simple render allocator with basic pooling for textures and buffers.
 pub struct RenderAllocator {
@@ -52,15 +58,16 @@ pub struct RenderAllocator {
     buffer_pool: HashMap<BufKey, Vec<wgpu::Buffer>>,
 }
 
-/// Idle items by key, bounded in bytes; the oldest released are dropped first.
+/// Idle items by key, bounded in bytes and in age; the oldest released are
+/// dropped first.
 struct IdlePool<T> {
     by_key: HashMap<TexKey, Vec<T>>,
-    /// One entry per idle item, in release order.
-    order: VecDeque<TexKey>,
+    /// One entry per idle item, in release order, with the frame it was released.
+    order: VecDeque<(TexKey, u64)>,
     bytes: u64,
     min_bytes: u64,
-    /// The largest single texture handed to the pool so far.
-    largest: u64,
+    /// Frames counted by [`IdlePool::tick`].
+    frame: u64,
 }
 
 impl<T> IdlePool<T> {
@@ -70,16 +77,56 @@ impl<T> IdlePool<T> {
             order: VecDeque::new(),
             bytes: 0,
             min_bytes,
-            largest: 0,
+            frame: 0,
         }
     }
 
+    /// The largest texture now idle.
+    fn largest(&self) -> u64 {
+        self.by_key.keys().map(texture_bytes).max().unwrap_or(0)
+    }
+
     /// The byte bound in force: never below `min_bytes`, and always room for
-    /// [`LARGEST_TEXTURES_KEPT`] of the largest texture seen, so a single large
+    /// [`LARGEST_TEXTURES_KEPT`] of the largest idle texture, so a single large
     /// release can neither be refused nor empty the pool of everything else.
     fn bound(&self) -> u64 {
         self.min_bytes
-            .max(self.largest.saturating_mul(LARGEST_TEXTURES_KEPT))
+            .max(self.largest().saturating_mul(LARGEST_TEXTURES_KEPT))
+    }
+
+    /// Start a new frame, dropping items idle for more than `max_age` frames.
+    /// Returns how many were dropped.
+    fn tick(&mut self, max_age: u64) -> usize {
+        self.frame += 1;
+        let mut dropped = 0;
+        while let Some(&(key, released)) = self.order.front()
+            && self.frame - released > max_age
+        {
+            self.order.pop_front();
+            self.drop_oldest_of(key);
+            dropped += 1;
+        }
+        dropped
+    }
+
+    /// Drop every idle item.
+    fn clear(&mut self) {
+        self.by_key.clear();
+        self.order.clear();
+        self.bytes = 0;
+    }
+
+    /// Remove the oldest idle item of `key` (the front of its release order).
+    fn drop_oldest_of(&mut self, key: TexKey) {
+        if let Some(items) = self.by_key.get_mut(&key)
+            && !items.is_empty()
+        {
+            items.remove(0);
+            if items.is_empty() {
+                self.by_key.remove(&key);
+            }
+            self.bytes = self.bytes.saturating_sub(texture_bytes(&key));
+        }
     }
 
     /// The most recently released item for `key`, if any.
@@ -91,7 +138,7 @@ impl<T> IdlePool<T> {
             // otherwise leave an empty entry for every size it passed through.
             self.by_key.remove(&key);
         }
-        if let Some(index) = self.order.iter().rposition(|queued| *queued == key) {
+        if let Some(index) = self.order.iter().rposition(|(queued, _)| *queued == key) {
             self.order.remove(index);
         }
         self.bytes = self.bytes.saturating_sub(texture_bytes(&key));
@@ -101,27 +148,17 @@ impl<T> IdlePool<T> {
     /// Keep `item` for reuse, then drop the oldest idle items until the pool is
     /// back within its byte bound. Returns how many were dropped.
     fn put(&mut self, key: TexKey, item: T) -> usize {
-        let size = texture_bytes(&key);
-        self.largest = self.largest.max(size);
         self.by_key.entry(key).or_default().push(item);
-        self.order.push_back(key);
-        self.bytes += size;
+        self.order.push_back((key, self.frame));
+        self.bytes += texture_bytes(&key);
         let bound = self.bound();
         let mut dropped = 0;
         while self.bytes > bound {
-            let Some(oldest) = self.order.pop_front() else {
+            let Some((oldest, _)) = self.order.pop_front() else {
                 break;
             };
-            if let Some(items) = self.by_key.get_mut(&oldest)
-                && !items.is_empty()
-            {
-                items.remove(0);
-                if items.is_empty() {
-                    self.by_key.remove(&oldest);
-                }
-                self.bytes = self.bytes.saturating_sub(texture_bytes(&oldest));
-                dropped += 1;
-            }
+            self.drop_oldest_of(oldest);
+            dropped += 1;
         }
         dropped
     }
@@ -160,8 +197,17 @@ impl RenderAllocator {
         }
     }
 
+    /// Start a frame: idle textures not reused for [`IDLE_TEXTURE_FRAMES`]
+    /// frames are dropped.
     pub fn begin_frame(&mut self) {
-        // placeholder for any per-frame bookkeeping
+        self.texture_pool.tick(IDLE_TEXTURE_FRAMES);
+    }
+
+    /// Drop every idle texture and buffer, for a memory warning. Anything in
+    /// use is untouched; the pools refill as frames need them.
+    pub fn release_idle(&mut self) {
+        self.texture_pool.clear();
+        self.buffer_pool.clear();
     }
 
     pub fn end_frame(&mut self) {
@@ -320,10 +366,68 @@ mod tests {
         pool.put(key(20, 20), 2);
         pool.put(key(10, 10), 3);
         assert_eq!(pool.take(key(10, 10)), Some(3));
-        assert_eq!(pool.order, VecDeque::from([key(10, 10), key(20, 20)]));
+        assert_eq!(
+            pool.order.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+            vec![key(10, 10), key(20, 20)]
+        );
         assert_eq!(
             pool.bytes,
             texture_bytes(&key(10, 10)) + texture_bytes(&key(20, 20))
         );
+    }
+
+    #[test]
+    fn a_one_off_large_texture_ages_out_and_takes_its_bound_with_it() {
+        // Review jag#7 D2: the bound followed the largest texture ever seen, so
+        // one huge texture held a ceiling of three times its size for good.
+        let mut pool = IdlePool::new(80_000);
+        pool.put(key(1000, 1000), "huge"); // 4,000,000 bytes
+        assert_eq!(pool.bound(), 3 * texture_bytes(&key(1000, 1000)));
+        for _ in 0..IDLE_TEXTURE_FRAMES {
+            assert_eq!(pool.tick(IDLE_TEXTURE_FRAMES), 0);
+        }
+        assert_eq!(pool.tick(IDLE_TEXTURE_FRAMES), 1, "dropped once too old");
+        assert_eq!(pool.bytes, 0);
+        assert_eq!(pool.bound(), 80_000);
+        assert!(consistent(&pool));
+    }
+
+    #[test]
+    fn textures_reused_every_frame_never_age_out() {
+        let mut pool = IdlePool::new(MIN_IDLE_TEXTURE_BYTES);
+        let screen = float_key(1080, 2400);
+        pool.put(screen, 1u32);
+        for _ in 0..(IDLE_TEXTURE_FRAMES * 3) {
+            assert_eq!(pool.tick(IDLE_TEXTURE_FRAMES), 0);
+            let texture = pool.take(screen).expect("still idle");
+            pool.put(screen, texture);
+        }
+        assert!(consistent(&pool));
+    }
+
+    #[test]
+    fn only_items_older_than_the_limit_are_dropped() {
+        let mut pool = IdlePool::new(u64::MAX);
+        pool.put(key(10, 10), "old");
+        for _ in 0..10 {
+            pool.tick(IDLE_TEXTURE_FRAMES);
+        }
+        pool.put(key(20, 20), "new");
+        for _ in 0..(IDLE_TEXTURE_FRAMES - 10) {
+            pool.tick(IDLE_TEXTURE_FRAMES);
+        }
+        assert_eq!(pool.tick(IDLE_TEXTURE_FRAMES), 1);
+        assert_eq!(pool.take(key(10, 10)), None);
+        assert_eq!(pool.take(key(20, 20)), Some("new"));
+    }
+
+    #[test]
+    fn clear_drops_everything() {
+        let mut pool = IdlePool::new(u64::MAX);
+        pool.put(key(10, 10), 1u32);
+        pool.put(key(20, 20), 2);
+        pool.clear();
+        assert_eq!(pool.bytes, 0);
+        assert!(pool.order.is_empty() && pool.by_key.is_empty());
     }
 }
