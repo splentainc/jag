@@ -14,7 +14,7 @@ mod unified;
 mod verts;
 
 pub use display_list::upload_display_list;
-pub use gradients::{lerp_color, sample_gradient_stops};
+pub use gradients::{lerp_color, radial_gradient_t, sample_gradient_stops};
 pub use types::{
     ExtractedExternalTextureDraw, ExtractedImageDraw, ExtractedSvgDraw, ExtractedTextDraw,
     GpuScene, SolidBatch, TransparentBatch, UnifiedSceneData, Vertex,

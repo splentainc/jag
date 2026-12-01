@@ -305,11 +305,16 @@ pub(crate) fn push_rounded_rect_linear_gradient(
     );
 }
 
+/// The smallest radius a radial gradient divides by: a zero radius gives a very large `t` (every
+/// point past the edge) rather than infinity or NaN.
+const MIN_RADIAL_RADIUS: f32 = 1e-6;
+
 /// Position along a radial gradient (0 at the centre, 1 on the edge) for an ellipse with radii
-/// `[rx, ry]`; a circle when they are equal.
-pub(crate) fn radial_gradient_t(center: [f32; 2], radius: [f32; 2], p: [f32; 2]) -> f32 {
-    let dx = (p[0] - center[0]) / radius[0].abs().max(1e-6);
-    let dy = (p[1] - center[1]) / radius[1].abs().max(1e-6);
+/// `[rx, ry]`; a circle when they are equal. The one definition the vertex fills, text fills and
+/// jag-surface's gradient masks all sample with.
+pub fn radial_gradient_t(center: [f32; 2], radius: [f32; 2], p: [f32; 2]) -> f32 {
+    let dx = (p[0] - center[0]) / radius[0].abs().max(MIN_RADIAL_RADIUS);
+    let dy = (p[1] - center[1]) / radius[1].abs().max(MIN_RADIAL_RADIUS);
     (dx * dx + dy * dy).sqrt()
 }
 

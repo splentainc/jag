@@ -119,6 +119,34 @@ fn unfilled_text_keeps_mask_and_run_color() {
 }
 
 #[test]
+fn an_elliptical_radial_reaches_its_end_on_each_axis_at_its_own_radius() {
+    // radial-gradient(40px 20px ...): twice as wide as it is tall.
+    let stops = vec![(0.0, rgb(1.0, 0.0, 0.0)), (1.0, rgb(0.0, 0.0, 1.0))];
+    let ellipse = Brush::RadialGradient {
+        center: [0.0, 0.0],
+        radius: 40.0,
+        radius_y: 20.0,
+        stops,
+    };
+    let end = [0.0, 0.0, 1.0, 1.0];
+    assert_eq!(brush_color_at(&ellipse, [40.0, 0.0]), end);
+    assert_eq!(brush_color_at(&ellipse, [0.0, 20.0]), end);
+    // Halfway out along either axis is the same colour.
+    assert_eq!(
+        brush_color_at(&ellipse, [20.0, 0.0]),
+        brush_color_at(&ellipse, [0.0, 10.0])
+    );
+    assert_ne!(brush_color_at(&ellipse, [0.0, 10.0]), end);
+}
+
+#[test]
+fn a_zero_radius_puts_every_other_point_past_the_edge() {
+    let t = crate::radial_gradient_t([0.0, 0.0], [0.0, 10.0], [1.0, 0.0]);
+    assert!(t.is_finite() && t > 1.0, "{t}");
+    assert_eq!(crate::radial_gradient_t([0.0, 0.0], [20.0, 10.0], [0.0, 5.0]), 0.5);
+}
+
+#[test]
 fn radial_and_conic_sample_by_distance_and_angle() {
     let stops = vec![(0.0, rgb(1.0, 0.0, 0.0)), (1.0, rgb(0.0, 0.0, 1.0))];
     let radial = Brush::RadialGradient {

@@ -312,11 +312,7 @@ fn gradient_position(brush: &Brush, point: [f32; 2]) -> f32 {
             radius,
             radius_y,
             ..
-        } => {
-            let dx = (point[0] - center[0]) / radius.abs().max(f32::EPSILON);
-            let dy = (point[1] - center[1]) / radius_y.abs().max(f32::EPSILON);
-            (dx * dx + dy * dy).sqrt()
-        }
+        } => jag_draw::radial_gradient_t(*center, [*radius, *radius_y], point),
         Brush::ConicGradient {
             center,
             start_angle,
