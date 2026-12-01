@@ -11,11 +11,19 @@ use jag_draw::ExternalTextureId;
 
 const DEFAULT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ADAPTIVE_BYTES: u64 = 128 * 1024 * 1024;
+/// Frames of lower demand before the adaptive budget comes down to it. Long
+/// enough that alternating screens or a scroll pause never reallocate; short
+/// enough that leaving a heavy screen hands the memory back within seconds.
+const SHRINK_AFTER_FRAMES: u32 = 240;
 
 pub(super) struct RetainedBudget {
     bytes: u64,
     adaptive: bool,
     requested: HashMap<ExternalTextureId, u64>,
+    /// Consecutive frames whose desired budget was below `bytes`.
+    quiet_frames: u32,
+    /// The most any of those frames desired.
+    quiet_peak: u64,
 }
 
 impl Default for RetainedBudget {
@@ -28,6 +36,8 @@ impl Default for RetainedBudget {
                 target_os = "ios"
             )),
             requested: HashMap::new(),
+            quiet_frames: 0,
+            quiet_peak: 0,
         }
     }
 }
@@ -54,16 +64,33 @@ impl RetainedBudget {
                 .copied()
                 .fold(0, u64::saturating_add);
             // Keep one quarter of headroom for newly exposed scroll tiles.
-            // A high-water budget avoids reallocating on alternating frames;
-            // LRU eviction still bounds residency, and clear resets the budget.
-            let desired = demand.saturating_add(demand / 4).min(MAX_ADAPTIVE_BYTES);
-            self.bytes = self.bytes.max(desired);
+            // Growth is immediate; shrinking waits for a run of quieter frames
+            // and then comes down to the most any of them wanted, so screens
+            // that alternate never reallocate. clear() also resets the budget.
+            let desired = demand
+                .saturating_add(demand / 4)
+                .clamp(DEFAULT_BYTES, MAX_ADAPTIVE_BYTES);
+            if desired >= self.bytes {
+                self.bytes = desired;
+                self.quiet_frames = 0;
+                self.quiet_peak = 0;
+            } else {
+                self.quiet_frames += 1;
+                self.quiet_peak = self.quiet_peak.max(desired);
+                if self.quiet_frames >= SHRINK_AFTER_FRAMES {
+                    self.bytes = self.quiet_peak;
+                    self.quiet_frames = 0;
+                    self.quiet_peak = 0;
+                }
+            }
         }
         self.requested.clear();
     }
 
     pub fn clear(&mut self) {
         self.requested.clear();
+        self.quiet_frames = 0;
+        self.quiet_peak = 0;
         if self.adaptive {
             self.bytes = DEFAULT_BYTES;
         }
@@ -120,5 +147,40 @@ mod tests {
             budget.clear();
             assert_eq!(budget.bytes(), bytes);
         }
+    }
+
+    #[test]
+    fn the_budget_comes_down_after_a_run_of_lower_demand() {
+        // Review jag#7 D1: the adaptive budget only ever grew.
+        let mut budget = adaptive();
+        budget.observe(ExternalTextureId(1), 80 * 1024 * 1024);
+        budget.begin_frame();
+        assert_eq!(budget.bytes(), 100 * 1024 * 1024);
+        for frame in 0..SHRINK_AFTER_FRAMES {
+            budget.observe(ExternalTextureId(1), 40 * 1024 * 1024);
+            budget.begin_frame();
+            if frame + 1 < SHRINK_AFTER_FRAMES {
+                assert_eq!(budget.bytes(), 100 * 1024 * 1024, "frame {frame}");
+            }
+        }
+        assert_eq!(budget.bytes(), 50 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_busy_frame_inside_the_quiet_run_restarts_it() {
+        let mut budget = adaptive();
+        budget.observe(ExternalTextureId(1), 80 * 1024 * 1024);
+        budget.begin_frame();
+        for _ in 0..(SHRINK_AFTER_FRAMES - 1) {
+            budget.begin_frame();
+        }
+        budget.observe(ExternalTextureId(1), 80 * 1024 * 1024);
+        budget.begin_frame();
+        for _ in 0..(SHRINK_AFTER_FRAMES - 1) {
+            budget.begin_frame();
+        }
+        assert_eq!(budget.bytes(), 100 * 1024 * 1024);
+        budget.begin_frame();
+        assert_eq!(budget.bytes(), DEFAULT_BYTES, "never below the default");
     }
 }
