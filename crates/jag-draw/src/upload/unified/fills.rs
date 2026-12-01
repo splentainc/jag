@@ -132,6 +132,7 @@ impl UnifiedBuilder {
             Brush::RadialGradient {
                 center,
                 radius,
+                radius_y,
                 stops,
             } => {
                 let packed: Vec<(f32, [f32; 4])> = stops
@@ -153,7 +154,7 @@ impl UnifiedBuilder {
                         &mut self.transparent_indices,
                         rrect,
                         *center,
-                        *radius,
+                        [*radius, *radius_y],
                         &packed,
                         *z as f32,
                         final_transform,
@@ -167,7 +168,7 @@ impl UnifiedBuilder {
                         &mut self.indices,
                         rrect,
                         *center,
-                        *radius,
+                        [*radius, *radius_y],
                         &packed,
                         *z as f32,
                         final_transform,
@@ -214,6 +215,7 @@ impl UnifiedBuilder {
             Brush::RadialGradient {
                 center: _gcenter,
                 radius: _r,
+                radius_y: _,
                 stops,
             } => {
                 let mut packed: Vec<(f32, [f32; 4])> = stops
@@ -269,6 +271,7 @@ mod tests {
             brush: Brush::RadialGradient {
                 center: [400.0, 200.0],
                 radius: 400.0,
+                radius_y: 400.0,
                 stops: vec![
                     (
                         0.0,

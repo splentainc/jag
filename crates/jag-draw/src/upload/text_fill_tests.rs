@@ -124,6 +124,7 @@ fn radial_and_conic_sample_by_distance_and_angle() {
     let radial = Brush::RadialGradient {
         center: [0.0, 0.0],
         radius: 10.0,
+        radius_y: 10.0,
         stops: stops.clone(),
     };
     assert_eq!(brush_color_at(&radial, [0.0, 0.0]), [1.0, 0.0, 0.0, 1.0]);

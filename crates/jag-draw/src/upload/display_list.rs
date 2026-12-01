@@ -141,6 +141,7 @@ pub fn upload_display_list(
                 Brush::RadialGradient {
                     center,
                     radius,
+                    radius_y,
                     stops,
                 } => {
                     let packed: Vec<(f32, [f32; 4])> = stops
@@ -155,7 +156,7 @@ pub fn upload_display_list(
                         &mut indices,
                         *rrect,
                         *center,
-                        *radius,
+                        [*radius, *radius_y],
                         &packed,
                         *z as f32,
                         *transform,
@@ -251,6 +252,7 @@ pub fn upload_display_list(
                 Brush::RadialGradient {
                     center: _gcenter,
                     radius: _r,
+                    radius_y: _,
                     stops,
                 } => {
                     let mut packed: Vec<(f32, [f32; 4])> = stops

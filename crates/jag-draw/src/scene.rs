@@ -91,7 +91,10 @@ pub enum Brush {
     },
     RadialGradient {
         center: [f32; 2],
+        /// Horizontal radius.
         radius: f32,
+        /// Vertical radius: equal to `radius` for a circle, different for a CSS ellipse.
+        radius_y: f32,
         stops: Vec<(f32, ColorLinPremul)>,
     },
     ConicGradient {

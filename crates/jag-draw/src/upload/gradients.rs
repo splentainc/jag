@@ -305,12 +305,20 @@ pub(crate) fn push_rounded_rect_linear_gradient(
     );
 }
 
+/// Position along a radial gradient (0 at the centre, 1 on the edge) for an ellipse with radii
+/// `[rx, ry]`; a circle when they are equal.
+pub(crate) fn radial_gradient_t(center: [f32; 2], radius: [f32; 2], p: [f32; 2]) -> f32 {
+    let dx = (p[0] - center[0]) / radius[0].abs().max(1e-6);
+    let dy = (p[1] - center[1]) / radius[1].abs().max(1e-6);
+    (dx * dx + dy * dy).sqrt()
+}
+
 pub(crate) fn push_rounded_rect_radial_gradient(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u16>,
     rrect: RoundedRect,
     center: [f32; 2],
-    radius: f32,
+    radius: [f32; 2],
     stops: &[(f32, [f32; 4])],
     z: f32,
     t: Transform2D,
@@ -321,12 +329,8 @@ pub(crate) fn push_rounded_rect_radial_gradient(
     }
 
     let path = rounded_rect_to_path(rrect);
-    let r = radius.abs().max(1e-6);
     tessellate_path_fill_subdivided_with_color_fn(vertices, indices, &path, z, t, 6.0, |p| {
-        let dx = p[0] - center[0];
-        let dy = p[1] - center[1];
-        let dist = (dx * dx + dy * dy).sqrt();
-        sample_gradient_stops(&packed, dist / r)
+        sample_gradient_stops(&packed, radial_gradient_t(center, radius, p))
     });
 }
 
