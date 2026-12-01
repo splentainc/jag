@@ -282,6 +282,7 @@ impl PassManager {
             text_mask_atlas_view,
             text_bind_group,
             text_atlas_upload: Vec::new(),
+            text_atlas_trim: Default::default(),
             prev_atlas_max_x: 0,
             prev_atlas_max_y: 0,
             smaa_param_buffer,

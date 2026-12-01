@@ -112,6 +112,42 @@ impl AtlasPacker {
     }
 }
 
+/// Renders between checks of whether the CPU glyph buffer can shrink.
+const TEXT_UPLOAD_TRIM_RENDERS: u32 = 240;
+
+/// Shrinks the CPU glyph upload buffer after a run of renders that used much
+/// less of it. The buffer grows to the farthest atlas row one render packs (up
+/// to 16 MiB on phones, 64 MiB on desktop), and used to stay that size for the
+/// life of the pass manager after a single text-heavy render.
+#[derive(Default)]
+pub(crate) struct UploadTrim {
+    renders: u32,
+    peak: usize,
+}
+
+impl UploadTrim {
+    /// Note that a render used `used` bytes of `upload`. Every
+    /// [`TEXT_UPLOAD_TRIM_RENDERS`] renders, a buffer holding more than twice
+    /// the most any of them used is cut down to that peak.
+    fn after_render(&mut self, upload: &mut Vec<u8>, used: usize) {
+        self.peak = self.peak.max(used);
+        self.renders += 1;
+        if self.renders < TEXT_UPLOAD_TRIM_RENDERS {
+            return;
+        }
+        if upload.capacity() > self.peak.saturating_mul(2) {
+            upload.truncate(self.peak);
+            upload.shrink_to(self.peak);
+        }
+        *self = Self::default();
+    }
+}
+
+/// Bytes of the CPU atlas image one render's packed glyphs occupy.
+fn packed_upload_len(packer: &AtlasPacker) -> usize {
+    packer.max_y as usize * TEXT_ATLAS_SIZE as usize * 4
+}
+
 /// Copy a glyph's RGBA8 mask into the CPU-side atlas image at `at`.
 fn copy_glyph(upload: &mut Vec<u8>, at: [u32; 2], w: u32, h: u32, data: &[u8]) {
     let stride = TEXT_ATLAS_SIZE as usize * 4;
@@ -150,6 +186,15 @@ fn upload_packed(queue: &wgpu::Queue, atlas: &wgpu::Texture, upload: &[u8], pack
         stride as u32,
         &upload[..len],
     );
+}
+
+impl PassManager {
+    /// Free the CPU glyph upload buffer, for a memory warning; the next render
+    /// that draws text grows it again.
+    pub fn release_text_upload_buffer(&mut self) {
+        self.text_atlas_upload = Vec::new();
+        self.text_atlas_trim = UploadTrim::default();
+    }
 }
 
 #[allow(clippy::type_complexity, clippy::let_and_return)]
@@ -272,6 +317,8 @@ impl PassManager {
                 &self.text_atlas_upload,
                 &packer,
             );
+            self.text_atlas_trim
+                .after_render(&mut self.text_atlas_upload, packed_upload_len(&packer));
 
             // Create buffers and bind groups for each text group
             // eprintln!("🔧 all_text_groups.len() = {}", all_text_groups.len());
@@ -434,6 +481,8 @@ impl PassManager {
                 &self.text_atlas_upload,
                 &packer,
             );
+            self.text_atlas_trim
+                .after_render(&mut self.text_atlas_upload, packed_upload_len(&packer));
 
             // Create buffers and bind groups for each text group
             let mut text_resources: Vec<(
@@ -550,5 +599,140 @@ mod tests {
         assert_eq!(&upload[stride + 4..stride + 12], &data[0..8]);
         assert_eq!(&upload[2 * stride + 4..2 * stride + 12], &data[8..16]);
         assert!(upload[..stride].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn the_upload_buffer_shrinks_after_a_run_of_small_renders() {
+        // Review jag#7 D1: one text-heavy render left the buffer at its size
+        // for good.
+        let mut trim = UploadTrim::default();
+        let mut upload = vec![0u8; 1_000_000];
+        trim.after_render(&mut upload, 1_000_000);
+        for _ in 1..TEXT_UPLOAD_TRIM_RENDERS {
+            trim.after_render(&mut upload, 1_000);
+        }
+        assert_eq!(
+            upload.len(),
+            1_000_000,
+            "kept while the big render is in the window"
+        );
+        for _ in 0..TEXT_UPLOAD_TRIM_RENDERS {
+            trim.after_render(&mut upload, 1_000);
+        }
+        assert_eq!(upload.len(), 1_000);
+        assert!(upload.capacity() < 2_000, "capacity {}", upload.capacity());
+    }
+
+    #[test]
+    fn a_steadily_used_upload_buffer_is_not_reallocated() {
+        let mut trim = UploadTrim::default();
+        let mut upload = vec![0u8; 100_000];
+        let before = upload.as_ptr();
+        for _ in 0..(TEXT_UPLOAD_TRIM_RENDERS * 3) {
+            trim.after_render(&mut upload, 80_000);
+        }
+        assert_eq!(upload.len(), 100_000);
+        assert_eq!(upload.as_ptr(), before);
+    }
+
+    fn gpu() -> (wgpu::Device, wgpu::Queue) {
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
+                .unwrap();
+        pollster::block_on(adapter.request_device(&Default::default())).unwrap()
+    }
+
+    /// Read a small RGBA8 texture back as tightly packed rows.
+    fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
+        let [w, h] = [texture.width(), texture.height()];
+        let padded = (w * 4).div_ceil(256) * 256;
+        let buffer = crate::gpu_transfer::allocate_buffer_resource(
+            device,
+            "test:readback",
+            u64::from(padded * h),
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(h),
+                },
+            },
+            texture.size(),
+        );
+        queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let mapped = buffer.slice(..).get_mapped_range().unwrap();
+        (0..h as usize)
+            .flat_map(|row| mapped[row * padded as usize..][..w as usize * 4].to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn upload_packed_writes_only_the_packed_region_at_the_atlas_stride() {
+        let (device, queue) = gpu();
+        let texture = crate::gpu_texture::create_texture_2d(
+            &device,
+            "test:atlas",
+            crate::gpu_texture::Texture2dSpec {
+                width: 8,
+                height: 4,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            },
+        );
+        // Two glyphs: 2x2 of 10s at (0,0) and 1x3 of 20s at (2,0). The packed
+        // region is 3 wide and 3 tall; nothing outside it may be written.
+        let mut packer = AtlasPacker::default();
+        let mut upload = Vec::new();
+        let a = packer.place_in(TEXT_ATLAS_SIZE, 2, 2).unwrap();
+        copy_glyph(&mut upload, a, 2, 2, &[10; 16]);
+        let b = packer.place_in(TEXT_ATLAS_SIZE, 1, 3).unwrap();
+        copy_glyph(&mut upload, b, 1, 3, &[20; 12]);
+        assert_eq!([packer.max_x, packer.max_y], [3, 3]);
+        upload_packed(&queue, &texture, &upload, &packer);
+        let pixels = read_back(&device, &queue, &texture);
+        let at = |x: usize, y: usize| pixels[(y * 8 + x) * 4];
+        assert_eq!([at(0, 0), at(1, 1), at(2, 0), at(2, 2)], [10, 10, 20, 20]);
+        assert_eq!(at(0, 2), 0, "inside the region, no glyph");
+        assert_eq!(
+            [at(3, 0), at(0, 3), at(7, 3)],
+            [0, 0, 0],
+            "outside the region"
+        );
+    }
+
+    #[test]
+    fn upload_packed_skips_an_empty_render_and_a_short_buffer() {
+        let (device, queue) = gpu();
+        let texture = crate::gpu_texture::create_texture_2d(
+            &device,
+            "test:atlas",
+            crate::gpu_texture::Texture2dSpec {
+                width: 4,
+                height: 4,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            },
+        );
+        upload_packed(&queue, &texture, &[], &AtlasPacker::default());
+        let mut packer = AtlasPacker::default();
+        packer.place_in(TEXT_ATLAS_SIZE, 2, 2).unwrap();
+        // The buffer is shorter than the packed rows: nothing is written
+        // rather than reading past it.
+        upload_packed(&queue, &texture, &[7; 16], &packer);
+        assert!(
+            read_back(&device, &queue, &texture)
+                .iter()
+                .all(|&byte| byte == 0)
+        );
     }
 }

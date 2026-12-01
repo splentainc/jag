@@ -270,6 +270,7 @@ pub struct PassManager {
     text_mask_atlas_view: wgpu::TextureView,
     text_bind_group: wgpu::BindGroup,
     text_atlas_upload: Vec<u8>,
+    text_atlas_trim: text_prep::UploadTrim,
     // Track atlas region used in previous frame for efficient clearing
     prev_atlas_max_x: u32,
     prev_atlas_max_y: u32,
