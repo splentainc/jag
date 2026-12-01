@@ -195,10 +195,11 @@ impl JagSurface {
     }
 
     /// Free what the renderer only keeps to go faster, for an OS memory
-    /// warning (Android `onLowMemory`, iOS `didReceiveMemoryWarning`):
-    /// retained layers and their adaptive budget, cached scroll tiles, the
-    /// frame cache, idle pooled textures and buffers, and the CPU glyph
-    /// upload buffer. The next frame repaints everything it needs.
+    /// warning: retained layers and their adaptive budget, cached scroll
+    /// tiles, the frame cache, idle pooled textures and buffers, and the CPU
+    /// glyph upload buffer. The next frame repaints everything it needs.
+    /// Only the Android host calls it today (`onLowMemory`); the iOS host does
+    /// not forward `didReceiveMemoryWarning` yet.
     pub fn release_caches(&mut self) {
         self.retained_layers.clear();
         self.scroll_tiles.clear();
