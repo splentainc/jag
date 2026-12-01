@@ -194,6 +194,19 @@ impl JagSurface {
         self.retained_layers.stats()
     }
 
+    /// Free what the renderer only keeps to go faster, for an OS memory
+    /// warning (Android `onLowMemory`, iOS `didReceiveMemoryWarning`):
+    /// retained layers and their adaptive budget, cached scroll tiles, the
+    /// frame cache, idle pooled textures and buffers, and the CPU glyph
+    /// upload buffer. The next frame repaints everything it needs.
+    pub fn release_caches(&mut self) {
+        self.retained_layers.clear();
+        self.scroll_tiles.clear();
+        self.clear_frame_cache();
+        self.allocator.release_idle();
+        self.pass.release_text_upload_buffer();
+    }
+
     /// Enable or disable retaining the completed frame for scroll-only replay.
     pub fn set_frame_cache_enabled(&mut self, enabled: bool) {
         self.frame_cache_enabled = enabled;
