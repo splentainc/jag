@@ -233,6 +233,7 @@ fn resolved_texture_mask_applies_alpha_and_luminance_coverage() {
             Brush::RadialGradient {
                 center: [18.0, 4.0],
                 radius: 2.0,
+                radius_y: 2.0,
                 stops: vec![
                     (0.0, ColorLinPremul::from_srgba_u8([0, 0, 0, 0])),
                     (1.0, ColorLinPremul::from_srgba_u8([0, 0, 0, 255])),

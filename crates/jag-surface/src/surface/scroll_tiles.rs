@@ -33,6 +33,13 @@ impl ScrollTiles {
             .retain(|_, (_, seen)| self.frame.saturating_sub(*seen) < 120);
     }
 
+    /// Forget compiled scenes and tile identities, for a memory warning. Ids
+    /// keep counting up, so a tile drawn afterwards never reuses an old one.
+    pub fn clear(&mut self) {
+        self.compiled.clear();
+        self.ids.clear();
+    }
+
     fn id(&mut self, owner: &str, segment: usize, x: i32, y: i32) -> ExternalTextureId {
         let entry = self
             .ids

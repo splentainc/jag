@@ -79,6 +79,7 @@ impl UnifiedBuilder {
             Brush::RadialGradient {
                 center,
                 radius,
+                radius_y,
                 stops,
             } => {
                 let packed: Vec<(f32, [f32; 4])> = stops
@@ -96,7 +97,7 @@ impl UnifiedBuilder {
                         &mut self.transparent_indices,
                         *rrect,
                         *center,
-                        *radius,
+                        [*radius, *radius_y],
                         &packed,
                         *z as f32,
                         final_transform,
@@ -110,7 +111,7 @@ impl UnifiedBuilder {
                         &mut self.indices,
                         *rrect,
                         *center,
-                        *radius,
+                        [*radius, *radius_y],
                         &packed,
                         *z as f32,
                         final_transform,

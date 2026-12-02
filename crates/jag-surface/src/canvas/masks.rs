@@ -307,10 +307,12 @@ fn gradient_position(brush: &Brush, point: [f32; 2]) -> f32 {
             let length2 = (delta[0] * delta[0] + delta[1] * delta[1]).max(f32::EPSILON);
             ((point[0] - start[0]) * delta[0] + (point[1] - start[1]) * delta[1]) / length2
         }
-        Brush::RadialGradient { center, radius, .. } => {
-            let delta = [point[0] - center[0], point[1] - center[1]];
-            (delta[0] * delta[0] + delta[1] * delta[1]).sqrt() / radius.abs().max(f32::EPSILON)
-        }
+        Brush::RadialGradient {
+            center,
+            radius,
+            radius_y,
+            ..
+        } => jag_draw::radial_gradient_t(*center, [*radius, *radius_y], point),
         Brush::ConicGradient {
             center,
             start_angle,
@@ -364,9 +366,20 @@ mod tests {
         let brush = Brush::RadialGradient {
             center: [5.0, 6.0],
             radius: 4.0,
+            radius_y: 4.0,
             stops: vec![],
         };
         assert_eq!(gradient_position(&brush, [5.0, 6.0]), 0.0);
+        // An ellipse twice as wide as it is tall reaches its edge at (rx, 0) and (0, ry).
+        let ellipse = Brush::RadialGradient {
+            center: [0.0, 0.0],
+            radius: 20.0,
+            radius_y: 10.0,
+            stops: vec![],
+        };
+        assert!((gradient_position(&ellipse, [20.0, 0.0]) - 1.0).abs() < 1e-5);
+        assert!((gradient_position(&ellipse, [0.0, 10.0]) - 1.0).abs() < 1e-5);
+        assert!((gradient_position(&ellipse, [10.0, 0.0]) - 0.5).abs() < 1e-5);
         assert_eq!(gradient_position(&brush, [9.0, 6.0]), 1.0);
     }
 

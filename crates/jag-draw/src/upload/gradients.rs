@@ -305,12 +305,25 @@ pub(crate) fn push_rounded_rect_linear_gradient(
     );
 }
 
+/// The smallest radius a radial gradient divides by: a zero radius gives a very large `t` (every
+/// point past the edge) rather than infinity or NaN.
+const MIN_RADIAL_RADIUS: f32 = 1e-6;
+
+/// Position along a radial gradient (0 at the centre, 1 on the edge) for an ellipse with radii
+/// `[rx, ry]`; a circle when they are equal. The one definition the vertex fills, text fills and
+/// jag-surface's gradient masks all sample with.
+pub fn radial_gradient_t(center: [f32; 2], radius: [f32; 2], p: [f32; 2]) -> f32 {
+    let dx = (p[0] - center[0]) / radius[0].abs().max(MIN_RADIAL_RADIUS);
+    let dy = (p[1] - center[1]) / radius[1].abs().max(MIN_RADIAL_RADIUS);
+    (dx * dx + dy * dy).sqrt()
+}
+
 pub(crate) fn push_rounded_rect_radial_gradient(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u16>,
     rrect: RoundedRect,
     center: [f32; 2],
-    radius: f32,
+    radius: [f32; 2],
     stops: &[(f32, [f32; 4])],
     z: f32,
     t: Transform2D,
@@ -321,12 +334,8 @@ pub(crate) fn push_rounded_rect_radial_gradient(
     }
 
     let path = rounded_rect_to_path(rrect);
-    let r = radius.abs().max(1e-6);
     tessellate_path_fill_subdivided_with_color_fn(vertices, indices, &path, z, t, 6.0, |p| {
-        let dx = p[0] - center[0];
-        let dy = p[1] - center[1];
-        let dist = (dx * dx + dy * dy).sqrt();
-        sample_gradient_stops(&packed, dist / r)
+        sample_gradient_stops(&packed, radial_gradient_t(center, radius, p))
     });
 }
 
