@@ -1,4 +1,4 @@
-//! Float composition with explicit native-linear or browser-sRGB blending.
+//! High-precision native-linear and browser-sRGB composition.
 use super::deferred_pass::DeferredPass;
 use super::{JagSurface, opacity::LayerGeometry};
 use anyhow::Result;
@@ -20,7 +20,7 @@ impl JagSurface {
     }
 
     /// Browser CSS compositing uses encoded sRGB with exact authored alpha.
-    /// Float intermediates preserve precision; sources project into the sRGB page gamut.
+    /// Sources project into the sRGB page gamut before blending.
     pub fn enable_web_color_composition(&mut self) {
         self.set_web_color_composition(true);
     }
@@ -35,6 +35,21 @@ impl JagSurface {
         self.rebuild_color_composition();
     }
 
+    fn composition_format(&self) -> wgpu::TextureFormat {
+        if self.web_srgb_composition
+            && self
+                .device
+                .features()
+                .contains(jag_draw::WEB_SDR_COMPOSITION_FEATURES)
+        {
+            // Uniform precision keeps antialiased coverage equivalent across
+            // tile boundaries. Half-float loses precision near opaque white.
+            wgpu::TextureFormat::Rgba16Unorm
+        } else {
+            wgpu::TextureFormat::Rgba16Float
+        }
+    }
+
     fn rebuild_color_composition(&mut self) {
         self.extended_color_composition =
             self.web_srgb_composition || self.native_extended_color_composition;
@@ -42,7 +57,7 @@ impl JagSurface {
             DeferredPass::with_color_space(
                 self.device.clone(),
                 self.surface_format,
-                wgpu::TextureFormat::Rgba16Float,
+                self.composition_format(),
                 self.web_srgb_composition,
             )
         } else {
@@ -69,7 +84,7 @@ impl JagSurface {
         logical_scale: f32,
         stable_id: Option<ExternalTextureId>,
     ) -> Result<ExternalTextureId> {
-        // Resolve retained pixels before preparing or swapping the float pass.
+        // Resolve retained pixels before preparing or swapping the group pass.
         // Scrolling can reuse hundreds of tiles; copying all external bindings
         // into and out of a render pass for each cache hit is unnecessary.
         super::opacity::localize_clips(&mut commands, geometry.origin, logical_scale);
@@ -107,13 +122,13 @@ impl JagSurface {
                 (tex_id, retained_key),
             );
         }
-        // Effect groups use the root's precision and blend space. A cached
-        // float-target pass keeps its shader formats and transfer consistent.
+        // Effect groups use the root's precision and blend space.
+        let format = self.composition_format();
         let mut group_pass = self.extended_group_pass.take().unwrap_or_else(|| {
             DeferredPass::with_color_space(
                 self.device.clone(),
-                wgpu::TextureFormat::Rgba16Float,
-                wgpu::TextureFormat::Rgba16Float,
+                format,
+                format,
                 self.web_srgb_composition,
             )
         });
@@ -125,8 +140,7 @@ impl JagSurface {
         std::mem::swap(&mut self.pass.image_cache, &mut group_pass.image_cache);
         std::mem::swap(&mut self.pass.svg_cache, &mut group_pass.svg_cache);
         std::mem::swap(&mut self.pass, &mut group_pass);
-        let display_format =
-            std::mem::replace(&mut self.surface_format, wgpu::TextureFormat::Rgba16Float);
+        let display_format = std::mem::replace(&mut self.surface_format, format);
         let result = self.render_effect_group_layer_inner(
             geometry,
             commands,

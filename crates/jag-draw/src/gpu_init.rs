@@ -4,6 +4,27 @@ use thiserror::Error;
 
 use crate::wgpu;
 
+pub const WEB_SDR_COMPOSITION_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
+    .union(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
+
+/// Options for blending and sampling SDR web layers at uniform 16-bit precision.
+pub fn web_sdr_composition_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    let format = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Unorm);
+    if adapter.features().contains(WEB_SDR_COMPOSITION_FEATURES)
+        && format
+            .allowed_usages
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+        && format.flags.contains(
+            wgpu::TextureFormatFeatureFlags::BLENDABLE
+                | wgpu::TextureFormatFeatureFlags::FILTERABLE,
+        )
+    {
+        WEB_SDR_COMPOSITION_FEATURES
+    } else {
+        wgpu::Features::empty()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum DesktopGpuError {
     #[error("desktop GPU initialization is unsupported on this target")]
@@ -66,7 +87,10 @@ impl<'window> DesktopGpu<'window> {
             })
             .await?;
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
+            .request_device(&wgpu::DeviceDescriptor {
+                required_features: web_sdr_composition_features(&adapter),
+                ..Default::default()
+            })
             .await?;
         let config = try_make_surface_config(&adapter, &surface, width, height)?;
         surface.configure(&device, &config);
