@@ -15,6 +15,20 @@ pub(super) struct LayerGeometry {
     pub pixel_size: [u32; 2],
 }
 
+/// Where a retained-layer lookup left an effect group.
+pub(super) enum EffectGroupLookup {
+    /// Retained pixels, already registered with the current pass.
+    Hit(ExternalTextureId),
+    /// Localized commands to rasterize under the returned texture id.
+    Miss(Box<PreparedEffectGroup>),
+}
+
+pub(super) struct PreparedEffectGroup {
+    commands: Vec<Command>,
+    tex_id: ExternalTextureId,
+    retained_key: Option<super::retained_layers::LayerKey>,
+}
+
 fn layer_geometry(bounds: Rect, viewport: Viewport, scale: f32) -> Option<LayerGeometry> {
     if !scale.is_finite()
         || scale <= 0.0
@@ -151,20 +165,20 @@ impl JagSurface {
         commands.iter().filter_map(Command::z_index).min()
     }
 
-    pub(super) fn render_effect_group_layer_inner(
+    /// Localize a group's clips and look its pixels up in the retained layers.
+    ///
+    /// This runs before any pass setup. A hit needs none: on a scrolling page
+    /// nearly every group hits, and preparing the float pass for each one cost
+    /// more than drawing the frame.
+    pub(super) fn lookup_effect_group_layer(
         &mut self,
         geometry: LayerGeometry,
         mut commands: Vec<Command>,
-        effect: jag_draw::SurfaceEffect,
+        effect: &jag_draw::SurfaceEffect,
         text_provider: Option<&Arc<dyn jag_draw::TextProvider + Send + Sync>>,
         logical_scale: f32,
         stable_id: Option<ExternalTextureId>,
-    ) -> Result<ExternalTextureId> {
-        let needs_text_clip = matches!(
-            &effect,
-            jag_draw::SurfaceEffect::MaskGroup(group)
-                if group.layers.iter().any(|layer| layer.text_clip)
-        );
+    ) -> EffectGroupLookup {
         localize_clips(&mut commands, geometry.origin, logical_scale);
         let tex_id = stable_id.unwrap_or_else(|| self.allocate_synthetic_external_texture_id());
         let images_ready = commands.iter().all(|command| match command {
@@ -177,7 +191,7 @@ impl JagSurface {
             .then(|| {
                 self.retained_layers.key(
                     &commands,
-                    &effect,
+                    effect,
                     geometry.origin,
                     geometry.pixel_size,
                     logical_scale,
@@ -189,8 +203,32 @@ impl JagSurface {
             && let Some(view) = self.retained_layers.lookup(tex_id, key)
         {
             self.pass.register_shared_external_texture(tex_id, view);
-            return Ok(tex_id);
+            return EffectGroupLookup::Hit(tex_id);
         }
+        EffectGroupLookup::Miss(Box::new(PreparedEffectGroup {
+            commands,
+            tex_id,
+            retained_key,
+        }))
+    }
+
+    pub(super) fn rasterize_effect_group_layer(
+        &mut self,
+        geometry: LayerGeometry,
+        prepared: PreparedEffectGroup,
+        effect: jag_draw::SurfaceEffect,
+        text_provider: Option<&Arc<dyn jag_draw::TextProvider + Send + Sync>>,
+    ) -> Result<ExternalTextureId> {
+        let PreparedEffectGroup {
+            commands,
+            tex_id,
+            retained_key,
+        } = prepared;
+        let needs_text_clip = matches!(
+            &effect,
+            jag_draw::SurfaceEffect::MaskGroup(group)
+                if group.layers.iter().any(|layer| layer.text_clip)
+        );
         self.retained_layers
             .rasterized(retained_key.is_some(), geometry.pixel_size);
         let backdrop_draws = commands

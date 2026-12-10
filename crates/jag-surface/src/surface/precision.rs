@@ -1,5 +1,8 @@
 //! Float composition with explicit native-linear or browser-sRGB blending.
-use super::{JagSurface, opacity::LayerGeometry};
+use super::{
+    JagSurface,
+    opacity::{EffectGroupLookup, LayerGeometry},
+};
 use anyhow::Result;
 use jag_draw::{Command, ExternalTextureId, PassManager, SurfaceEffect, TextProvider, wgpu};
 use std::sync::Arc;
@@ -66,15 +69,20 @@ impl JagSurface {
         logical_scale: f32,
         stable_id: Option<ExternalTextureId>,
     ) -> Result<ExternalTextureId> {
+        let lookup = self.lookup_effect_group_layer(
+            geometry,
+            commands,
+            &effect,
+            text_provider,
+            logical_scale,
+            stable_id,
+        );
+        let prepared = match lookup {
+            EffectGroupLookup::Hit(tex_id) => return Ok(tex_id),
+            EffectGroupLookup::Miss(prepared) => *prepared,
+        };
         if !self.extended_color_composition {
-            return self.render_effect_group_layer_inner(
-                geometry,
-                commands,
-                effect,
-                text_provider,
-                logical_scale,
-                stable_id,
-            );
+            return self.rasterize_effect_group_layer(geometry, prepared, effect, text_provider);
         }
         // Effect groups use the root's precision and blend space. A cached
         // float-target pass keeps its shader formats and transfer consistent.
@@ -96,14 +104,7 @@ impl JagSurface {
         std::mem::swap(&mut self.pass, &mut group_pass);
         let display_format =
             std::mem::replace(&mut self.surface_format, wgpu::TextureFormat::Rgba16Float);
-        let result = self.render_effect_group_layer_inner(
-            geometry,
-            commands,
-            effect,
-            text_provider,
-            logical_scale,
-            stable_id,
-        );
+        let result = self.rasterize_effect_group_layer(geometry, prepared, effect, text_provider);
         // Restore both success and failure paths. Newly created group views
         // belong to the parent frame; the cached group pass retains no views.
         self.surface_format = display_format;

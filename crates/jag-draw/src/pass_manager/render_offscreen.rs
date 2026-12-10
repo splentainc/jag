@@ -347,8 +347,14 @@ impl PassManager {
             }
             all_items.sort_by_key(|(z, _)| *z);
 
+            // One pass serves every item until a backdrop blur, which reads
+            // the target and so must see the pass ended. A pass per item made
+            // each composited tile load and store the whole float target: a
+            // hundred full-screen round trips a frame on a scrolled card list.
+            let mut open_pass: Option<wgpu::RenderPass<'_>> = None;
             for &(_, item) in all_items.iter() {
                 if let DrawItemOff::BackdropBlur(i) = item {
+                    drop(open_pass.take());
                     self.draw_backdrop_blur_rect(
                         encoder,
                         allocator,
@@ -361,42 +367,21 @@ impl PassManager {
                     continue;
                 }
 
-                let depth_attachment = Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: self.depth_view(),
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
+                let pass = open_pass.get_or_insert_with(|| {
+                    let label = "unified-offscreen-transparent-pass";
+                    self.begin_load_pass(encoder, &targets.color.view, label)
                 });
-                let mut pass =
-                    encoder.begin_semantic_render_pass(crate::gpu_commands::RenderPassDescriptor {
-                        label: Some("unified-offscreen-transparent-pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: &targets.color.view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: depth_attachment,
-                        occlusion_query_set: None,
-                        timestamp_writes: None,
-                    });
-
                 match item {
                     DrawItemOff::BackdropBlur(_) => unreachable!(),
                     DrawItemOff::TransparentBatch(i) => {
                         let batch = &transparent_batches[i];
                         if let Some(c) = batch.clip {
-                            if !set_scissor_for_clip(&mut pass, c, width, height) {
+                            if !set_scissor_for_clip(pass, c, width, height) {
                                 continue;
                             }
                         }
                         self.transparent_solid_offscreen.record_index_range(
-                            &mut pass,
+                            pass,
                             &vp_bg_off,
                             transparent_scene,
                             batch.index_start,
@@ -410,7 +395,7 @@ impl PassManager {
                         let (_z, vbuf, ibuf, index_count, z_bg, _z_buf, clip) = &text_groups_off[i];
                         if *index_count > 0 {
                             if let Some(c) = clip {
-                                if !set_scissor_for_clip(&mut pass, *c, width, height) {
+                                if !set_scissor_for_clip(pass, *c, width, height) {
                                     continue;
                                 }
                             }
@@ -430,13 +415,12 @@ impl PassManager {
                         let (vbuf, ibuf, vp_bg_img, z_bg_img, tex_bg, params_bg, _, _, clip) =
                             &image_resources_off[i];
                         if let Some(c) = clip {
-                            if !set_scissor_for_clip(&mut pass, *c, width, height) {
+                            if !set_scissor_for_clip(pass, *c, width, height) {
                                 continue;
                             }
                         }
-                        self.image_offscreen.record(
-                            &mut pass, vp_bg_img, z_bg_img, tex_bg, params_bg, vbuf, ibuf, 6,
-                        );
+                        self.image_offscreen
+                            .record(pass, vp_bg_img, z_bg_img, tex_bg, params_bg, vbuf, ibuf, 6);
                         if clip.is_some() {
                             pass.set_scissor_rect(0, 0, width, height);
                         }
@@ -445,13 +429,12 @@ impl PassManager {
                         let (vbuf, ibuf, vp_bg_svg, z_bg_svg, tex_bg, params_bg, _, _, clip) =
                             &svg_resources_off[i];
                         if let Some(c) = clip {
-                            if !set_scissor_for_clip(&mut pass, *c, width, height) {
+                            if !set_scissor_for_clip(pass, *c, width, height) {
                                 continue;
                             }
                         }
-                        self.image_offscreen.record(
-                            &mut pass, vp_bg_svg, z_bg_svg, tex_bg, params_bg, vbuf, ibuf, 6,
-                        );
+                        self.image_offscreen
+                            .record(pass, vp_bg_svg, z_bg_svg, tex_bg, params_bg, vbuf, ibuf, 6);
                         if clip.is_some() {
                             pass.set_scissor_rect(0, 0, width, height);
                         }
@@ -470,12 +453,12 @@ impl PassManager {
                             clip,
                         ) = &*ext_resources_off[i];
                         if let Some(c) = clip {
-                            if !set_scissor_for_clip(&mut pass, *c, width, height) {
+                            if !set_scissor_for_clip(pass, *c, width, height) {
                                 continue;
                             }
                         }
                         self.image_offscreen.record_at_vertex(
-                            &mut pass,
+                            pass,
                             vp_bg_ext,
                             z_bg_ext,
                             tex_bg,
@@ -491,6 +474,7 @@ impl PassManager {
                     }
                 }
             }
+            drop(open_pass);
         }
 
         // Composite offscreen target to surface
