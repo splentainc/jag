@@ -3,7 +3,11 @@
 //! via the re-exports below (`lib.rs` does `pub use upload::*;`).
 
 mod display_list;
+mod fringe;
+mod gradient_aa;
 mod gradients;
+mod lyon_bridge;
+mod path_aa;
 mod path_clip;
 mod rect_gradient;
 mod shapes;

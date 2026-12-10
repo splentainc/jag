@@ -20,6 +20,7 @@ impl CommandEncoderExt for wgpu::CommandEncoder {
         &'pass mut self,
         descriptor: RenderPassDescriptor<'pass, 'desc>,
     ) -> wgpu::RenderPass<'pass> {
+        count_render_pass(descriptor.label.unwrap_or("unlabelled"));
         let descriptor = wgpu::RenderPassDescriptor {
             label: descriptor.label,
             color_attachments: descriptor.color_attachments,
@@ -30,6 +31,31 @@ impl CommandEncoderExt for wgpu::CommandEncoder {
         };
         self.begin_render_pass(&descriptor)
     }
+}
+
+// TEMP(scroll-perf): render passes begun per label since the last take.
+thread_local! {
+    static RENDER_PASSES: std::cell::RefCell<std::collections::HashMap<String, u32>> =
+        Default::default();
+}
+
+fn count_render_pass(label: &str) {
+    RENDER_PASSES.with(|passes| {
+        let mut passes = passes.borrow_mut();
+        match passes.get_mut(label) {
+            Some(count) => *count += 1,
+            None => {
+                passes.insert(label.to_owned(), 1);
+            }
+        }
+    });
+}
+
+/// TEMP(scroll-perf): drain the per-label render pass counts, largest first.
+pub fn take_render_pass_counts() -> Vec<(String, u32)> {
+    let mut counts: Vec<_> = RENDER_PASSES.with(|passes| passes.borrow_mut().drain().collect());
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    counts
 }
 
 #[cfg(test)]
