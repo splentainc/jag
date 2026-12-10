@@ -1,5 +1,5 @@
-//! `PassManager` methods (targets). Verbatim extraction from the
-//! former monolithic `pass_manager.rs`; no logic changed.
+//! `PassManager` methods (targets): allocating render targets and opening
+//! passes on them. Extracted from the former monolithic `pass_manager.rs`.
 
 use super::{PassManager, PassTargets};
 use crate::allocator::{RenderAllocator, TexKey};
@@ -163,6 +163,41 @@ impl PassManager {
             .as_ref()
             .expect("depth texture must be allocated before use")
             .view
+    }
+
+    /// A pass over `color` and the depth buffer that keeps what both already
+    /// hold. Detached from the encoder's borrow (`forget_lifetime`) so it can
+    /// stay open across a loop; end it before recording anything else.
+    pub(crate) fn begin_load_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color: &wgpu::TextureView,
+        label: &'static str,
+    ) -> wgpu::RenderPass<'static> {
+        encoder
+            .begin_semantic_render_pass(crate::gpu_commands::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: self.depth_view(),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            })
+            .forget_lifetime()
     }
 
     pub(crate) fn ensure_scrim_stencil_texture(

@@ -19,6 +19,7 @@ wgpu = { workspace = true }
 palette = { workspace = true }
 bytemuck = { workspace = true }
 anyhow = { workspace = true }
+log = "0.4"
 thiserror = { workspace = true }
 jag-shaders = { path = "../jag-shaders", version = "0.1.2" }
 fontdue = { workspace = true }
@@ -42,3 +43,6 @@ pdf-writer = { workspace = true, optional = true }
 default = []
 fontdue-rgb-patch = []
 pdf_export = ["dep:pdf-writer"]
+
+[dev-dependencies]
+pollster = { workspace = true }

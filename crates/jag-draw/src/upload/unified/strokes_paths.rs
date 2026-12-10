@@ -1,8 +1,9 @@
 use crate::display_list::Command;
 use crate::scene::Brush;
 
+use super::super::path_aa::tessellate_path_fill_aa;
 use super::super::shapes::{push_rect_stroke, push_rounded_rect_stroke_aa};
-use super::super::tessellate::{tessellate_path_fill, tessellate_path_stroke};
+use super::super::tessellate::tessellate_path_stroke;
 use super::UnifiedBuilder;
 
 impl UnifiedBuilder {
@@ -95,34 +96,24 @@ impl UnifiedBuilder {
         else {
             return;
         };
-        let final_transform = *transform;
         let opa = self.current_opacity();
         let col = Self::premul_opa([color.r, color.g, color.b, color.a], opa);
-        if Self::is_transparent(col[3]) {
-            let index_start = self.transparent_indices.len();
-            tessellate_path_fill(
-                &mut self.transparent_vertices,
-                &mut self.transparent_indices,
-                path,
-                col,
-                *z as f32,
-                final_transform,
-                *clip,
-            );
-            let index_end = self.transparent_indices.len();
-            let cur_clip = self.current_clip();
-            self.record_transparent_batch(*z, index_start, index_end, cur_clip);
-        } else {
-            tessellate_path_fill(
-                &mut self.vertices,
-                &mut self.indices,
-                path,
-                col,
-                *z as f32,
-                final_transform,
-                *clip,
-            );
-        }
+        // The coverage fringe is translucent even for an opaque color, so
+        // paths always draw in the blended stream (as solid rounded rects do).
+        let index_start = self.transparent_indices.len();
+        tessellate_path_fill_aa(
+            &mut self.transparent_vertices,
+            &mut self.transparent_indices,
+            path,
+            col,
+            *z as f32,
+            *transform,
+            *clip,
+            self.edge_aa,
+        );
+        let index_end = self.transparent_indices.len();
+        let cur_clip = self.current_clip();
+        self.record_transparent_batch(*z, index_start, index_end, cur_clip);
     }
 
     pub(super) fn handle_stroke_path(&mut self, cmd: &Command) {

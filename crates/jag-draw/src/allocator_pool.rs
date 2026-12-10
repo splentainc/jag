@@ -35,6 +35,11 @@ impl<K: PartialEq, V> ResourcePool<K, V> {
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
+    /// Drop every idle entry.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
 }
 
 #[cfg(test)]
@@ -56,6 +61,17 @@ mod tests {
         pool.put("large", Arc::new(vec![6]), 11);
         assert!(pool.take(&"large").is_none());
         assert_eq!(pool.bytes(), 7);
+    }
+    #[test]
+    fn clear_drops_every_entry_and_its_accounting() {
+        let mut pool = ResourcePool::new(10, 4);
+        pool.put("a", 1, 6);
+        pool.put("b", 2, 4);
+        pool.clear();
+        assert_eq!(pool.bytes(), 0);
+        assert!(pool.take(&"a").is_none() && pool.take(&"b").is_none());
+        pool.put("c", 3, 10);
+        assert_eq!(pool.take(&"c"), Some(3));
     }
     #[test]
     fn animated_sizes_and_many_tiny_buffers_cannot_grow_an_idle_pool() {

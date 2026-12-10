@@ -3,7 +3,11 @@
 //! via the re-exports below (`lib.rs` does `pub use upload::*;`).
 
 mod display_list;
+mod fringe;
+mod gradient_aa;
 mod gradients;
+mod lyon_bridge;
+mod path_aa;
 mod path_clip;
 mod rect_gradient;
 mod shapes;
@@ -14,7 +18,7 @@ mod unified;
 mod verts;
 
 pub use display_list::upload_display_list;
-pub use gradients::{lerp_color, sample_gradient_stops};
+pub use gradients::{lerp_color, radial_gradient_t, sample_gradient_stops};
 pub use types::{
     ExtractedExternalTextureDraw, ExtractedImageDraw, ExtractedSvgDraw, ExtractedTextDraw,
     GpuScene, SolidBatch, TransparentBatch, UnifiedSceneData, Vertex,

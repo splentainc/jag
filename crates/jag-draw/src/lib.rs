@@ -41,6 +41,7 @@ pub use gpu_init::*;
 
 mod gpu_bindings;
 mod gpu_commands;
+pub use gpu_commands::take_render_pass_counts;
 mod gpu_pipeline;
 #[doc(hidden)]
 pub mod gpu_texture;

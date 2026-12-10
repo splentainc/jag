@@ -73,10 +73,11 @@ pub(super) fn gradient(
         Brush::RadialGradient {
             center,
             radius,
+            radius_y,
             stops,
         } => {
             key.push(1);
-            key.extend(center.iter().chain([radius]).map(|x| x.to_bits()));
+            key.extend(center.iter().chain([radius, radius_y]).map(|x| x.to_bits()));
             stops
         }
         Brush::ConicGradient {

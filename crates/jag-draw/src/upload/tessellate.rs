@@ -1,5 +1,6 @@
 use crate::scene::{FillRule, Path, PathClip, PathCmd, RoundedRect, Stroke, Transform2D};
 
+use super::lyon_bridge::{fill_tolerance, to_lyon_path};
 use super::path_clip::{clip_triangle_to_rect, clip_triangle_to_rounded};
 use super::types::Vertex;
 use super::verts::apply_transform;
@@ -134,52 +135,11 @@ pub(crate) fn tessellate_path_fill_subdivided_with_color_fn<F>(
 fn tessellate_path_fill_geometry(
     path: &Path,
 ) -> Option<lyon_tessellation::VertexBuffers<[f32; 2], u16>> {
-    use lyon_geom::point;
-    use lyon_path::Path as LyonPath;
     use lyon_tessellation::{
         BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers,
     };
 
-    let mut builder = lyon_path::Path::builder();
-    let mut started = false;
-    for cmd in &path.cmds {
-        match *cmd {
-            PathCmd::MoveTo(p) => {
-                if started {
-                    builder.end(false);
-                }
-                builder.begin(point(p[0], p[1]));
-                started = true;
-            }
-            PathCmd::LineTo(p) => {
-                if !started {
-                    builder.begin(point(p[0], p[1]));
-                    started = true;
-                } else {
-                    builder.line_to(point(p[0], p[1]));
-                }
-            }
-            PathCmd::QuadTo(c, p) => {
-                builder.quadratic_bezier_to(point(c[0], c[1]), point(p[0], p[1]));
-            }
-            PathCmd::CubicTo(c1, c2, p) => {
-                builder.cubic_bezier_to(
-                    point(c1[0], c1[1]),
-                    point(c2[0], c2[1]),
-                    point(p[0], p[1]),
-                );
-            }
-            PathCmd::Close => {
-                builder.end(true);
-                started = false;
-            }
-        }
-    }
-    if started {
-        builder.end(false);
-    }
-
-    let lyon_path: LyonPath = builder.build();
+    let lyon_path = to_lyon_path(path);
     let mut tess = FillTessellator::new();
     let base_opts = FillOptions::default().with_tolerance(fill_tolerance());
     let options = match path.fill_rule {
@@ -371,16 +331,6 @@ pub(crate) fn tessellate_path_stroke(
     );
 }
 
-/// Build a Path representing a rounded rectangle using cubic Beziers (kappa approximation).
-/// This path is then tessellated by lyon for precise coverage (avoids fan artifacts on small radii).
-/// Curve flattening tolerance for fills, in local pixels.
-fn fill_tolerance() -> f32 {
-    std::env::var("LYON_TOLERANCE")
-        .ok()
-        .and_then(|v| v.parse::<f32>().ok())
-        .unwrap_or(0.1)
-}
-
 /// Outline of a rounded rect as a polygon, flattened with the fill tolerance.
 pub(crate) fn rounded_rect_polygon(rrect: RoundedRect) -> Vec<[f32; 2]> {
     use lyon_geom::{CubicBezierSegment, point};
@@ -412,6 +362,8 @@ pub(crate) fn rounded_rect_polygon(rrect: RoundedRect) -> Vec<[f32; 2]> {
     poly
 }
 
+/// Build a Path representing a rounded rectangle using cubic Beziers (kappa approximation).
+/// This path is then tessellated by lyon for precise coverage (avoids fan artifacts on small radii).
 pub(crate) fn rounded_rect_to_path(rrect: RoundedRect) -> Path {
     let rect = rrect.rect;
     let mut tl = rrect.radii.tl.min(rect.w * 0.5).min(rect.h * 0.5);

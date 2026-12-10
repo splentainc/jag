@@ -85,6 +85,22 @@ impl RetainedLayers {
         self.budget.begin_frame();
         self.current.clear();
         self.stats = Default::default();
+        // Eviction otherwise only runs on insert, so a budget that came down
+        // would keep its old residency until something new was rasterized.
+        let budget = self.budget.bytes();
+        while self.budget_usage > budget {
+            let Some(old_id) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(id, _)| *id)
+            else {
+                break;
+            };
+            let old = self.entries.remove(&old_id).unwrap();
+            self.resident -= old.bytes;
+            self.budget_usage -= old.charge;
+        }
     }
 
     pub fn clear(&mut self) {

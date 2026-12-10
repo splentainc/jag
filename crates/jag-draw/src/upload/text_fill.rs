@@ -55,11 +55,12 @@ pub(crate) fn brush_color_at(brush: &Brush, p: [f32; 2]) -> [f32; 4] {
         Brush::RadialGradient {
             center,
             radius,
+            radius_y,
             stops,
-        } => {
-            let dist = ((p[0] - center[0]).powi(2) + (p[1] - center[1]).powi(2)).sqrt();
-            (dist / radius.abs().max(1e-6), stops)
-        }
+        } => (
+            super::gradients::radial_gradient_t(*center, [*radius, *radius_y], p),
+            stops,
+        ),
         Brush::ConicGradient {
             center,
             start_angle,
