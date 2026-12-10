@@ -281,7 +281,7 @@ pub(crate) fn push_rounded_rect_stroke_aa(
     }
 }
 
-fn normalize_rrect(rrect: RoundedRect) -> RoundedRect {
+pub(super) fn normalize_rrect(rrect: RoundedRect) -> RoundedRect {
     let rect = Rect {
         x: rrect.rect.x,
         y: rrect.rect.y,
@@ -300,7 +300,7 @@ fn normalize_rrect(rrect: RoundedRect) -> RoundedRect {
     }
 }
 
-fn expand_rrect(rrect: RoundedRect, amount: f32) -> RoundedRect {
+pub(super) fn expand_rrect(rrect: RoundedRect, amount: f32) -> RoundedRect {
     normalize_rrect(RoundedRect {
         rect: Rect {
             x: rrect.rect.x - amount,
@@ -317,7 +317,7 @@ fn expand_rrect(rrect: RoundedRect, amount: f32) -> RoundedRect {
     })
 }
 
-fn inset_rrect(rrect: RoundedRect, amount: f32) -> RoundedRect {
+pub(super) fn inset_rrect(rrect: RoundedRect, amount: f32) -> RoundedRect {
     if amount <= 0.0 {
         return rrect;
     }
@@ -337,7 +337,7 @@ fn inset_rrect(rrect: RoundedRect, amount: f32) -> RoundedRect {
     })
 }
 
-fn rounded_rect_loop(rrect: RoundedRect) -> Vec<[f32; 2]> {
+pub(super) fn rounded_rect_loop(rrect: RoundedRect) -> Vec<[f32; 2]> {
     let rect = rrect.rect;
     let radii = rrect.radii;
     let corners = [

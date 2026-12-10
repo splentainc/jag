@@ -47,7 +47,7 @@ fn stitch_ellipse_rings(indices: &mut Vec<u16>, inner: u16, outer: u16) {
     }
 }
 
-fn normalize_gradient_stops(stops: &[(f32, [f32; 4])]) -> Vec<(f32, [f32; 4])> {
+pub(super) fn normalize_gradient_stops(stops: &[(f32, [f32; 4])]) -> Vec<(f32, [f32; 4])> {
     if stops.is_empty() {
         return Vec::new();
     }
@@ -430,14 +430,18 @@ pub(crate) fn push_rounded_rect_conic_gradient(
     }
 
     let path = rounded_rect_to_path(rrect);
-    let tau = std::f32::consts::TAU;
     tessellate_path_fill_subdivided_with_color_fn(vertices, indices, &path, z, t, 6.0, |p| {
-        let dx = p[0] - center[0];
-        let dy = p[1] - center[1];
-        // atan2(dx, -dy) gives angle from north, clockwise
-        let angle = dx.atan2(-dy) - start_angle;
-        // Normalize to [0, 1)
-        let frac = ((angle % tau) + tau) % tau / tau;
-        sample_gradient_stops(&packed, frac)
+        sample_gradient_stops(&packed, conic_gradient_t(center, start_angle, p))
     });
+}
+
+/// Position around a conic gradient at `p`, in [0, 1): 0 at `start_angle`
+/// (radians, 0 = north), increasing clockwise as CSS does.
+pub(crate) fn conic_gradient_t(center: [f32; 2], start_angle: f32, p: [f32; 2]) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let dx = p[0] - center[0];
+    let dy = p[1] - center[1];
+    // atan2(dx, -dy) gives the angle from north, clockwise.
+    let angle = dx.atan2(-dy) - start_angle;
+    ((angle % tau) + tau) % tau / tau
 }

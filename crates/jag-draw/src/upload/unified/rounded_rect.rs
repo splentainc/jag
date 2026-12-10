@@ -1,10 +1,7 @@
 use crate::display_list::Command;
-use crate::scene::Brush;
+use crate::scene::{Brush, ColorLinPremul, RoundedRect, Transform2D};
 
-use super::super::gradients::{
-    push_rounded_rect_conic_gradient, push_rounded_rect_linear_gradient,
-    push_rounded_rect_radial_gradient,
-};
+use super::super::gradient_aa::{RoundedRectGradient, push_rounded_rect_gradient_aa};
 use super::super::shapes::push_rounded_rect_aa;
 use super::UnifiedBuilder;
 
@@ -40,41 +37,11 @@ impl UnifiedBuilder {
                 self.record_transparent_batch(*z, index_start, index_end, clip);
             }
             Brush::LinearGradient { start, end, stops } => {
-                let packed: Vec<(f32, [f32; 4])> = stops
-                    .iter()
-                    .map(|(tpos, c)| (*tpos, Self::premul_opa([c.r, c.g, c.b, c.a], opa)))
-                    .collect();
-                if packed.is_empty() {
-                    return;
-                }
-                let gradient_transparent = packed.iter().any(|(_, c)| Self::is_transparent(c[3]));
-                if gradient_transparent {
-                    let index_start = self.transparent_indices.len();
-                    push_rounded_rect_linear_gradient(
-                        &mut self.transparent_vertices,
-                        &mut self.transparent_indices,
-                        *rrect,
-                        *start,
-                        *end,
-                        &packed,
-                        *z as f32,
-                        final_transform,
-                    );
-                    let index_end = self.transparent_indices.len();
-                    let clip = self.current_clip();
-                    self.record_transparent_batch(*z, index_start, index_end, clip);
-                } else {
-                    push_rounded_rect_linear_gradient(
-                        &mut self.vertices,
-                        &mut self.indices,
-                        *rrect,
-                        *start,
-                        *end,
-                        &packed,
-                        *z as f32,
-                        final_transform,
-                    );
-                }
+                let gradient = RoundedRectGradient::Linear {
+                    start: *start,
+                    end: *end,
+                };
+                self.push_gradient_rounded_rect(*rrect, gradient, stops, *z, final_transform, opa);
             }
             Brush::RadialGradient {
                 center,
@@ -82,83 +49,57 @@ impl UnifiedBuilder {
                 radius_y,
                 stops,
             } => {
-                let packed: Vec<(f32, [f32; 4])> = stops
-                    .iter()
-                    .map(|(tpos, c)| (*tpos, Self::premul_opa([c.r, c.g, c.b, c.a], opa)))
-                    .collect();
-                if packed.is_empty() {
-                    return;
-                }
-                let gradient_transparent = packed.iter().any(|(_, c)| Self::is_transparent(c[3]));
-                if gradient_transparent {
-                    let index_start = self.transparent_indices.len();
-                    push_rounded_rect_radial_gradient(
-                        &mut self.transparent_vertices,
-                        &mut self.transparent_indices,
-                        *rrect,
-                        *center,
-                        [*radius, *radius_y],
-                        &packed,
-                        *z as f32,
-                        final_transform,
-                    );
-                    let index_end = self.transparent_indices.len();
-                    let clip = self.current_clip();
-                    self.record_transparent_batch(*z, index_start, index_end, clip);
-                } else {
-                    push_rounded_rect_radial_gradient(
-                        &mut self.vertices,
-                        &mut self.indices,
-                        *rrect,
-                        *center,
-                        [*radius, *radius_y],
-                        &packed,
-                        *z as f32,
-                        final_transform,
-                    );
-                }
+                let gradient = RoundedRectGradient::Radial {
+                    center: *center,
+                    radius: [*radius, *radius_y],
+                };
+                self.push_gradient_rounded_rect(*rrect, gradient, stops, *z, final_transform, opa);
             }
             Brush::ConicGradient {
                 center,
                 start_angle,
                 stops,
             } => {
-                let packed: Vec<(f32, [f32; 4])> = stops
-                    .iter()
-                    .map(|(tpos, c)| (*tpos, Self::premul_opa([c.r, c.g, c.b, c.a], opa)))
-                    .collect();
-                if packed.is_empty() {
-                    return;
-                }
-                let gradient_transparent = packed.iter().any(|(_, c)| Self::is_transparent(c[3]));
-                if gradient_transparent {
-                    let index_start = self.transparent_indices.len();
-                    push_rounded_rect_conic_gradient(
-                        &mut self.transparent_vertices,
-                        &mut self.transparent_indices,
-                        *rrect,
-                        *center,
-                        *start_angle,
-                        &packed,
-                        *z as f32,
-                        final_transform,
-                    );
-                    let index_end = self.transparent_indices.len();
-                    let clip = self.current_clip();
-                    self.record_transparent_batch(*z, index_start, index_end, clip);
-                } else {
-                    push_rounded_rect_conic_gradient(
-                        &mut self.vertices,
-                        &mut self.indices,
-                        *rrect,
-                        *center,
-                        *start_angle,
-                        &packed,
-                        *z as f32,
-                        final_transform,
-                    );
-                }
+                let gradient = RoundedRectGradient::Conic {
+                    center: *center,
+                    start_angle: *start_angle,
+                };
+                self.push_gradient_rounded_rect(*rrect, gradient, stops, *z, final_transform, opa);
             }
         }
+    }
+
+    /// A gradient rounded rect with a coverage fringe: always in the blended
+    /// stream, since the fringe is translucent even when every stop is opaque.
+    fn push_gradient_rounded_rect(
+        &mut self,
+        rrect: RoundedRect,
+        gradient: RoundedRectGradient,
+        stops: &[(f32, ColorLinPremul)],
+        z: i32,
+        transform: Transform2D,
+        opa: f32,
+    ) {
+        let packed: Vec<(f32, [f32; 4])> = stops
+            .iter()
+            .map(|(tpos, c)| (*tpos, Self::premul_opa([c.r, c.g, c.b, c.a], opa)))
+            .collect();
+        if packed.is_empty() {
+            return;
+        }
+        let index_start = self.transparent_indices.len();
+        push_rounded_rect_gradient_aa(
+            &mut self.transparent_vertices,
+            &mut self.transparent_indices,
+            rrect,
+            gradient,
+            &packed,
+            z as f32,
+            transform,
+            self.edge_aa,
+        );
+        let index_end = self.transparent_indices.len();
+        let clip = self.current_clip();
+        self.record_transparent_batch(z, index_start, index_end, clip);
     }
 }
