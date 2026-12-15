@@ -13,7 +13,9 @@ fn cached_scale_preserves_pixel_aligned_icon_edges() {
         let scale = crate::svg_scale::RasterScaleKey::from_scale(16.0 / 24.0 * dpr)
             .unwrap()
             .as_f32();
-        let pixmap = render_svg_to_pixmap(source, scale, &fonts, None, 4096).unwrap();
+        let (pixmap, intrinsic_size) =
+            render_svg_to_pixmap(source, scale, &fonts, None, 4096).unwrap();
+        assert_eq!(intrinsic_size, (24, 24));
         assert!(
             pixmap
                 .pixels()
@@ -47,7 +49,7 @@ fn lucide_coverage_tracks_chromium_at_dpr_one_two_and_three() {
     for (size, references) in chromium {
         for (index, dpr) in [1.0_f32, 2.0, 3.0].into_iter().enumerate() {
             let scale = size / 24.0 * dpr;
-            let pixmap = render_svg_to_pixmap(LUCIDE_BELL, scale, &fonts, None, 4096)
+            let (pixmap, _) = render_svg_to_pixmap(LUCIDE_BELL, scale, &fonts, None, 4096)
                 .expect("Lucide SVG raster");
             assert_eq!(pixmap.width(), (size * dpr).round() as u32);
             assert_eq!(pixmap.height(), (size * dpr).round() as u32);

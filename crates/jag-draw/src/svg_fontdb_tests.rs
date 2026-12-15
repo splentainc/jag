@@ -23,7 +23,7 @@ fn svg_text_is_dropped_without_any_font() {
     // Reproduces iOS: `fontdb::load_system_fonts()` finds nothing and no
     // fallback is registered, so usvg has no glyph outlines for the `<text>`.
     let fonts = build_svg_fontdb(false, std::iter::empty::<&[u8]>());
-    let pixmap =
+    let (pixmap, _) =
         render_svg_to_pixmap(TEXT_SVG.as_bytes(), 1.0, &fonts, None, 4096).expect("rasterized svg");
     assert_eq!(
         opaque_pixel_count(&pixmap),
@@ -41,7 +41,7 @@ fn registered_fallback_font_renders_svg_text() {
         fonts.default_family.is_some(),
         "fallback family should be wired in as the default when system fonts are absent"
     );
-    let pixmap =
+    let (pixmap, _) =
         render_svg_to_pixmap(TEXT_SVG.as_bytes(), 1.0, &fonts, None, 4096).expect("rasterized svg");
     assert!(
         opaque_pixel_count(&pixmap) > 50,

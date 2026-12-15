@@ -127,6 +127,7 @@ struct CacheEntry {
     tex: std::sync::Arc<wgpu::Texture>,
     width: u32,
     height: u32,
+    intrinsic_size: (u32, u32),
     last_tick: u64,
     bytes: usize,
 }
@@ -203,6 +204,17 @@ impl SvgRasterCache {
         }
     }
 
+    /// Intrinsic size of the current file after a successful unstyled
+    /// rasterization, independent of the device scale of the cached texture.
+    pub fn cached_intrinsic_size(&self, path: &Path) -> Option<(u32, u32)> {
+        let stamp = crate::AssetStamp::read(path);
+        let style = SvgStyleKey::from(SvgStyle::default());
+        self.map.iter().find_map(|(key, entry)| {
+            (key.path == path && key.stamp == stamp && key.style == style)
+                .then_some(entry.intrinsic_size)
+        })
+    }
+
     /// Rasterize (or fetch from cache) an SVG file to an RGBA8 sRGB texture for a given scale.
     /// Returns a cloneable `wgpu::Texture` and its dimensions.
     /// Optional style parameter allows overriding fill, stroke, and stroke-width.
@@ -241,7 +253,7 @@ impl SvgRasterCache {
         // shared SVG font database (system fonts plus any host-registered
         // fallback) so chart labels render even where system fonts are absent.
         let fonts = svg_font_db();
-        let pixmap = render_svg_to_pixmap(
+        let (pixmap, intrinsic_size) = render_svg_to_pixmap(
             &data,
             scale_b.as_f32(),
             &fonts,
@@ -274,6 +286,7 @@ impl SvgRasterCache {
             tex: tex_arc.clone(),
             width: w,
             height: h,
+            intrinsic_size,
             last_tick: self.current_tick,
             bytes,
         };
