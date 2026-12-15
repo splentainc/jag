@@ -28,6 +28,27 @@ impl JagSurface {
         self.set_web_color_composition(true);
     }
 
+    /// Compile the passes a web page draws with on worker threads now, not in
+    /// its first frame: the page pass and the float pass that effect groups
+    /// (opacity, filters) render through. A host calls this right after
+    /// creating the surface, so the compile overlaps page preparation.
+    pub fn prewarm_web_passes(&mut self) {
+        self.enable_web_color_composition();
+        self.pass.prewarm();
+        let device = self.device.clone();
+        let web = self.web_srgb_composition;
+        self.extended_group_pass
+            .get_or_insert_with(|| {
+                DeferredPass::with_color_space(
+                    device,
+                    wgpu::TextureFormat::Rgba16Float,
+                    wgpu::TextureFormat::Rgba16Float,
+                    web,
+                )
+            })
+            .prewarm();
+    }
+
     /// Select the page blend space when a host switches between web and native IR.
     pub fn set_web_color_composition(&mut self, enabled: bool) {
         if self.web_srgb_composition == enabled {
