@@ -72,6 +72,7 @@ impl JagSurface {
         } else {
             DeferredPass::new(self.device.clone(), self.surface_format)
         };
+        pass.adopt_unbound_from(&mut self.pass);
         if let Some(old) = self.pass.get_mut() {
             old.copy_external_textures_to(&mut pass);
             pass.set_scroll_offset(old.scroll_offset());

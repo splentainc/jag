@@ -100,27 +100,29 @@ impl JagSurface {
     pub fn pass_manager(&mut self) -> &mut PassManager {
         &mut self.pass
     }
-    /// Recording-only hosts can forward bindings without constructing GPU passes.
-    pub fn snapshot_external_textures(&self) -> jag_draw::ExternalTextureBindings {
+    /// Recording-only hosts can bind canvas textures and forward the bindings
+    /// without constructing GPU passes.
+    pub fn register_linear_external_texture_with_lifetime(
+        &mut self,
+        id: jag_draw::ExternalTextureId,
+        view: wgpu::TextureView,
+        owner: Arc<dyn std::any::Any + Send + Sync>,
+        lifetime: std::sync::Weak<()>,
+    ) {
         self.pass
-            .get()
-            .map(PassManager::snapshot_external_textures)
-            .unwrap_or_default()
+            .register_linear_external_texture_with_lifetime(id, view, owner, lifetime);
+    }
+    pub fn snapshot_external_textures(&self) -> jag_draw::ExternalTextureBindings {
+        self.pass.snapshot_external_textures()
     }
     pub fn clear_external_textures(&mut self) {
-        if let Some(pass) = self.pass.get_mut() {
-            pass.clear_external_textures();
-        }
+        self.pass.clear_external_textures();
     }
     pub fn remove_external_texture(&mut self, id: jag_draw::ExternalTextureId) {
-        if let Some(pass) = self.pass.get_mut() {
-            pass.remove_external_texture(id);
-        }
+        self.pass.remove_external_texture(id);
     }
     pub fn prune_expired_external_textures(&mut self) -> usize {
-        self.pass
-            .get_mut()
-            .map_or(0, PassManager::prune_expired_external_textures)
+        self.pass.prune_expired_external_textures()
     }
     pub fn has_pending_image_loads(&self) -> bool {
         self.pending_image_loads
