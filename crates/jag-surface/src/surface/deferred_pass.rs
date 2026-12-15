@@ -246,23 +246,19 @@ mod tests {
             wgpu::TextureFormat::Rgba8UnormSrgb,
         );
         let bind = |surface: &mut super::super::JagSurface, id: u64, lifetime: &Arc<()>| {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
+            let texture = crate::gpu_texture::create_texture_2d(
+                &device,
+                "canvas",
+                crate::gpu_texture::Texture2dSpec {
                     width: 1,
                     height: 1,
-                    depth_or_array_layers: 1,
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
+            );
             surface.register_linear_external_texture_with_lifetime(
                 ExternalTextureId(id),
-                texture.create_view(&Default::default()),
+                crate::gpu_texture::create_default_texture_view(&texture),
                 Arc::new(texture),
                 Arc::downgrade(lifetime),
             );
