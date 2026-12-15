@@ -125,7 +125,8 @@ impl RetainedLayers {
     }
 
     /// Clips have already been localized to the render target. Keep fractional
-    /// device-pixel phase in the key, so reuse never blurs text or SVG edges.
+    /// device-pixel phase in the key, so reuse never blurs text or SVG edges,
+    /// but only to [`device_phase`]'s precision.
     pub fn key(
         &self,
         commands: &[Command],
@@ -206,11 +207,30 @@ impl RetainedLayers {
                     has_text = true;
                     transform
                 }
-                Command::DrawRect { transform, .. }
-                | Command::DrawRoundedRect { transform, .. }
-                | Command::StrokeRect { transform, .. }
-                | Command::StrokeRoundedRect { transform, .. }
-                | Command::DrawEllipse { transform, .. }
+                Command::DrawRect {
+                    rect, transform, ..
+                }
+                | Command::StrokeRect {
+                    rect, transform, ..
+                }
+                | Command::DrawRoundedRect {
+                    rrect: jag_draw::RoundedRect { rect, .. },
+                    transform,
+                    ..
+                }
+                | Command::StrokeRoundedRect {
+                    rrect: jag_draw::RoundedRect { rect, .. },
+                    transform,
+                    ..
+                } => {
+                    // A scrollbar thumb's own rect carries the same noise.
+                    if transform.m[..4] == [1.0, 0.0, 0.0, 1.0] {
+                        rect.x = device_phase(rect.x, scale);
+                        rect.y = device_phase(rect.y, scale);
+                    }
+                    transform
+                }
+                Command::DrawEllipse { transform, .. }
                 | Command::FillPath { transform, .. }
                 | Command::StrokePath { transform, .. }
                 | Command::BoxShadow { transform, .. }
@@ -228,8 +248,8 @@ impl RetainedLayers {
                     // has a trustworthy revision. Video/canvas textures bypass.
                     children.push((*texture_id, *self.current.get(texture_id)?));
                     if transform.m[..4] == [1.0, 0.0, 0.0, 1.0] {
-                        rect.x += transform.m[4] - origin[0];
-                        rect.y += transform.m[5] - origin[1];
+                        rect.x = device_phase(rect.x + transform.m[4] - origin[0], scale);
+                        rect.y = device_phase(rect.y + transform.m[5] - origin[1], scale);
                         transform.m[4] = 0.0;
                         transform.m[5] = 0.0;
                         continue;
@@ -254,8 +274,8 @@ impl RetainedLayers {
                     texture_id, rect, ..
                 } => {
                     children.push((*texture_id, *self.current.get(texture_id)?));
-                    rect.x -= origin[0];
-                    rect.y -= origin[1];
+                    rect.x = device_phase(rect.x - origin[0], scale);
+                    rect.y = device_phase(rect.y - origin[1], scale);
                     continue;
                 }
                 Command::DrawProjectedTexture {
@@ -277,8 +297,8 @@ impl RetainedLayers {
                 // they can be retained. Never freeze async loads or HMR assets.
                 _ => return None,
             };
-            transform.m[4] -= origin[0];
-            transform.m[5] -= origin[1];
+            transform.m[4] = device_phase(transform.m[4] - origin[0], scale);
+            transform.m[5] = device_phase(transform.m[5] - origin[1], scale);
         }
         let provider = if has_text { provider.cloned() } else { None };
         let font_tag = provider.as_ref().map_or(0, |p| p.cache_tag());
@@ -374,6 +394,19 @@ impl RetainedLayers {
             },
         );
     }
+}
+
+/// A layer-local offset, to 1/16 of a device pixel.
+///
+/// Scroll tiles hold page content, but its offsets are recomputed in f32 from
+/// each frame's scroll position, so an unchanged tile comes back a few ULPs
+/// away (-272.5333 one frame, -272.5334 the next). Compared exactly, a finger
+/// scroll, which lands on a new sub-pixel position every frame, missed nearly
+/// every tile and redrew a screenful of pixels per frame. A phase difference
+/// below 1/16 of a device pixel is invisible; anything larger still redraws.
+fn device_phase(offset: f32, scale: f32) -> f32 {
+    let steps = scale * 16.0;
+    (offset * steps).round() / steps
 }
 
 /// SVG drawn from markup held in the command's path, not from a file.
