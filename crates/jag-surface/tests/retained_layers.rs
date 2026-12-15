@@ -10,6 +10,8 @@ use std::sync::{
 
 #[path = "retained_layers/clip_translation.rs"]
 mod clip_translation;
+#[path = "retained_layers/inline_svg.rs"]
+mod inline_svg;
 
 #[derive(Default)]
 struct ChangingFont {

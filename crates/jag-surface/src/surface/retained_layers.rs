@@ -188,8 +188,13 @@ impl RetainedLayers {
                 | Command::DrawImage {
                     path, transform, ..
                 } => {
-                    let path = crate::resolve_asset_path(path);
-                    assets.push((path.clone(), jag_draw::AssetStamp::read(&path)?));
+                    // Inline markup is its own content and the command carries all
+                    // of it, so another animation sample is another key. Only a
+                    // file can change behind an unchanged command.
+                    if !is_inline_svg(path) {
+                        let path = crate::resolve_asset_path(path);
+                        assets.push((path.clone(), jag_draw::AssetStamp::read(&path)?));
+                    }
                     transform
                 }
                 Command::DrawText {
@@ -369,6 +374,12 @@ impl RetainedLayers {
             },
         );
     }
+}
+
+/// SVG drawn from markup held in the command's path, not from a file.
+fn is_inline_svg(path: &std::path::Path) -> bool {
+    path.to_str()
+        .is_some_and(|path| path.starts_with("inline-svg:"))
 }
 
 // Convert the world-to-local sampling transform into surface-local coordinates.
