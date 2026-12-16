@@ -112,7 +112,7 @@ pub(crate) fn render_svg_to_pixmap(
     fonts: &SvgFontDb,
     resources_dir: Option<PathBuf>,
     max_tex_size: u32,
-) -> Option<(tiny_skia::Pixmap, (u32, u32))> {
+) -> Option<(tiny_skia::Pixmap, usvg::Tree)> {
     let mut opt = usvg::Options {
         resources_dir,
         fontdb: fonts.db.clone(),
@@ -132,7 +132,7 @@ pub(crate) fn render_svg_to_pixmap(
     let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
     let ts = tiny_skia::Transform::from_scale(scale, scale);
     resvg::render(&tree, ts, &mut pixmap.as_mut());
-    Some((pixmap, (w0, h0)))
+    Some((pixmap, tree))
 }
 
 /// Shared host fallback bytes for other JAG native text consumers.

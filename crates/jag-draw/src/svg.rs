@@ -6,6 +6,11 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[path = "svg_image_metrics.rs"]
+mod image_metrics;
+pub use image_metrics::SvgImageMetrics;
+use image_metrics::collect_inline_images;
+
 /// Pluggable provider for embedded SVG icon bytes.
 ///
 /// Applications call [`set_builtin_svg_provider`] once at startup to
@@ -123,11 +128,14 @@ struct CacheKey {
     style: SvgStyleKey,
 }
 
+type OffscreenIntrinsicSizes = HashMap<(PathBuf, crate::AssetStamp), Option<(u32, u32)>>;
+
 struct CacheEntry {
     tex: std::sync::Arc<wgpu::Texture>,
     width: u32,
     height: u32,
     intrinsic_size: (u32, u32),
+    images: HashMap<String, SvgImageMetrics>,
     last_tick: u64,
     bytes: usize,
 }
@@ -141,6 +149,7 @@ pub struct SvgRasterCache {
     device: Arc<wgpu::Device>,
     // LRU state
     map: HashMap<CacheKey, CacheEntry>,
+    offscreen_sizes: OffscreenIntrinsicSizes,
     lru: VecDeque<CacheKey>,
     current_tick: u64,
     // guardrails
@@ -158,6 +167,7 @@ impl SvgRasterCache {
         Self {
             device,
             map: HashMap::new(),
+            offscreen_sizes: HashMap::new(),
             lru: VecDeque::new(),
             current_tick: 0,
             max_bytes,
@@ -204,15 +214,54 @@ impl SvgRasterCache {
         }
     }
 
-    /// Intrinsic size of the current file after a successful unstyled
-    /// rasterization, independent of the device scale of the cached texture.
-    pub fn cached_intrinsic_size(&self, path: &Path) -> Option<(u32, u32)> {
+    fn cached(&self, path: &Path) -> Option<&CacheEntry> {
         let stamp = crate::AssetStamp::read(path);
         let style = SvgStyleKey::from(SvgStyle::default());
         self.map.iter().find_map(|(key, entry)| {
-            (key.path == path && key.stamp == stamp && key.style == style)
-                .then_some(entry.intrinsic_size)
+            (key.path == path && key.stamp == stamp && key.style == style).then_some(entry)
         })
+    }
+
+    /// Intrinsic size of the current file after a successful unstyled rasterization.
+    pub fn cached_intrinsic_size(&self, path: &Path) -> Option<(u32, u32)> {
+        self.cached(path).map(|entry| entry.intrinsic_size)
+    }
+
+    /// Bounds and intrinsic size of an image accepted by the inline SVG rasterizer.
+    pub fn cached_inline_image(
+        &self,
+        path: &Path,
+        id: &str,
+    ) -> Option<((u32, u32), SvgImageMetrics)> {
+        let entry = self.cached(path)?;
+        Some((entry.intrinsic_size, *entry.images.get(id)?))
+    }
+
+    /// Parse a clipped SVG's intrinsic size without drawing it or following its image references.
+    pub fn offscreen_intrinsic_size(&mut self, path: &Path) -> Option<(u32, u32)> {
+        if let Some(size) = self.cached_intrinsic_size(path) {
+            return Some(size);
+        }
+        let key = (path.to_owned(), crate::AssetStamp::read(path)?);
+        if let Some(size) = self.offscreen_sizes.get(&key) {
+            return *size;
+        }
+        let options = usvg::Options {
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_data: Box::new(|_, _, _| None),
+                resolve_string: Box::new(|_, _| None),
+            },
+            ..Default::default()
+        };
+        let size = std::fs::read(path)
+            .ok()
+            .and_then(|data| usvg::Tree::from_data(&data, &options).ok())
+            .map(|tree| intrinsic_size(&tree));
+        if self.offscreen_sizes.len() >= 256 {
+            self.offscreen_sizes.clear();
+        }
+        self.offscreen_sizes.insert(key, size);
+        size
     }
 
     /// Rasterize (or fetch from cache) an SVG file to an RGBA8 sRGB texture for a given scale.
@@ -253,7 +302,7 @@ impl SvgRasterCache {
         // shared SVG font database (system fonts plus any host-registered
         // fallback) so chart labels render even where system fonts are absent.
         let fonts = svg_font_db();
-        let (pixmap, intrinsic_size) = render_svg_to_pixmap(
+        let (pixmap, tree) = render_svg_to_pixmap(
             &data,
             scale_b.as_f32(),
             &fonts,
@@ -286,13 +335,27 @@ impl SvgRasterCache {
             tex: tex_arc.clone(),
             width: w,
             height: h,
-            intrinsic_size,
+            intrinsic_size: intrinsic_size(&tree),
+            images: if path.to_str().is_some_and(|source| {
+                source.starts_with("inline-svg:") && source.contains("elementtiming")
+            }) {
+                let mut images = HashMap::new();
+                collect_inline_images(tree.root(), &mut images);
+                images
+            } else {
+                HashMap::new()
+            },
             last_tick: self.current_tick,
             bytes,
         };
         self.insert(key, entry);
         Some((tex_arc, w, h))
     }
+}
+
+fn intrinsic_size(tree: &usvg::Tree) -> (u32, u32) {
+    let size = tree.size().to_int_size();
+    (size.width().max(1), size.height().max(1))
 }
 
 /// Apply style overrides by modifying the SVG XML

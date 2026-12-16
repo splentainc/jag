@@ -13,9 +13,8 @@ fn cached_scale_preserves_pixel_aligned_icon_edges() {
         let scale = crate::svg_scale::RasterScaleKey::from_scale(16.0 / 24.0 * dpr)
             .unwrap()
             .as_f32();
-        let (pixmap, intrinsic_size) =
-            render_svg_to_pixmap(source, scale, &fonts, None, 4096).unwrap();
-        assert_eq!(intrinsic_size, (24, 24));
+        let (pixmap, tree) = render_svg_to_pixmap(source, scale, &fonts, None, 4096).unwrap();
+        assert_eq!((tree.size().width(), tree.size().height()), (24., 24.));
         assert!(
             pixmap
                 .pixels()
