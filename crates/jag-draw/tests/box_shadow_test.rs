@@ -32,6 +32,7 @@ fn spec(offset: [f32; 2], spread: f32, blur: f32) -> BoxShadowSpec {
             b: 0.2,
             a: 0.55,
         },
+        knockout: false,
     }
 }
 
@@ -382,4 +383,68 @@ fn linear_composite_is_brighter_than_srgb_for_the_repro_glow() {
         "linear composite ({linear_g}) should be much brighter than sRGB ({srgb_g}) \
          for the lime glow — this is the parity gap slice 3 closes"
     );
+}
+
+#[test]
+fn knockout_instance_carries_the_owner_in_local_space_under_any_transform() {
+    let rrect = RoundedRect {
+        rect: Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 100.0,
+            h: 40.0,
+        },
+        radii: RoundedRadii {
+            tl: 4.0,
+            tr: 6.0,
+            br: 8.0,
+            bl: 10.0,
+        },
+    };
+    let turn = Transform2D::rotate_around(0.7, 30.0, 10.0).concat(Transform2D::scale(2.0, 2.0));
+    let spec = BoxShadowSpec {
+        knockout: true,
+        ..spec([0.0, 3.0], 1.0, 8.0)
+    };
+    let inst = ShadowInstance::from_box_shadow(rrect, spec, 0, turn, None);
+    assert_eq!(inst.owner, [60.0, 40.0, 50.0, 20.0]);
+    assert_eq!(inst.owner_radii, [4.0, 6.0, 8.0, 10.0]);
+    // World-to-local undoes the transform for any local point.
+    let [a, b, c, d] = inst.owner_inverse;
+    let [e, f] = inst.owner_inverse_translate;
+    for local in [[10.0, 20.0], [110.0, 60.0], [37.5, -4.0]] {
+        let [m0, m1, m2, m3, m4, m5] = turn.m;
+        let world = [
+            m0 * local[0] + m2 * local[1] + m4,
+            m1 * local[0] + m3 * local[1] + m5,
+        ];
+        let back = [
+            a * world[0] + c * world[1] + e,
+            b * world[0] + d * world[1] + f,
+        ];
+        assert!((back[0] - local[0]).abs() < 1e-3 && (back[1] - local[1]).abs() < 1e-3);
+    }
+    // Without the flag the owner is empty: the shader cuts nothing out.
+    let plain = ShadowInstance::from_box_shadow(rrect, spec_without_knockout(), 0, turn, None);
+    assert_eq!(plain.owner, [0.0; 4]);
+}
+
+fn spec_without_knockout() -> BoxShadowSpec {
+    spec([0.0, 3.0], 1.0, 8.0)
+}
+
+#[test]
+fn outside_owner_coverage_is_zero_inside_one_outside_and_half_on_the_edge() {
+    use jag_draw::outside_owner_coverage as outside;
+    let (half, radii) = ([50.0, 20.0], [4.0, 6.0, 8.0, 10.0]);
+    assert_eq!(outside([0.0, 0.0], half, radii, 0.5), 0.0);
+    assert_eq!(outside([0.0, 25.0], half, radii, 0.5), 1.0);
+    assert!((outside([50.0, 0.0], half, radii, 0.5) - 0.5).abs() < 1e-4);
+    // Each corner uses its own radius: the bottom-left (10) cuts deeper than
+    // the top-left (4) at the same diagonal offset from the corner.
+    let corner = [-50.0 + 1.5, 20.0 - 1.5];
+    assert_eq!(outside(corner, half, radii, 0.5), 1.0);
+    assert_eq!(outside([corner[0], -corner[1]], half, radii, 0.5), 0.0);
+    // An empty owner knocks nothing out.
+    assert_eq!(outside([0.0, 0.0], [0.0, 0.0], radii, 0.5), 1.0);
 }

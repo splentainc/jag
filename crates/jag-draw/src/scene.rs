@@ -250,6 +250,12 @@ pub struct BoxShadowSpec {
     pub spread: f32,
     pub blur_radius: f32,
     pub color: ColorLinPremul,
+    /// Cut the owning rounded rect out of the shadow, as CSS does for every
+    /// outer `box-shadow`, so a transparent element shows no shadow beneath
+    /// itself. The shader tests each pixel against the owner in its local
+    /// space, so no mask texture or offscreen group is needed and the shadow
+    /// stays a plain command a retained scroll scene can replay.
+    pub knockout: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

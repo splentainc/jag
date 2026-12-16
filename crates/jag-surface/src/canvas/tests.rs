@@ -332,6 +332,7 @@ mod fill_rect_rounded_clip_tests {
                     b: 0.0,
                     a: 0.24,
                 },
+                knockout: false,
             },
             5,
         );
@@ -396,6 +397,7 @@ mod fill_rect_rounded_clip_tests {
                     b: 0.0,
                     a: 0.24,
                 },
+                knockout: false,
             },
             7,
         );

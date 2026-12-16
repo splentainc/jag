@@ -12,7 +12,7 @@
 //! blend. The caller must therefore copy the offscreen into a snapshot texture
 //! and bind it before recording this pass.
 //!
-//! The vertex stage, viewport uniform, instance layout (stride 80), and depth
+//! The vertex stage, viewport uniform, instance layout (`ShadowInstance`), and depth
 //! state (Depth32Float, no depth write, LessEqual) are identical to the linear
 //! renderer; only the fragment and the added dst binding differ.
 
@@ -85,48 +85,12 @@ impl ShadowCompositeInstanceRenderer {
                 vertex: crate::gpu_pipeline::VertexState {
                     module: &shader,
                     entry_point: "vs_main",
-                    // Per-instance attributes: stride 80, stepped per instance. The
+                    // Per-instance attributes (`ShadowInstance`), stepped per instance. The
                     // quad's 6 vertices come from `@builtin(vertex_index)`.
                     buffers: &[wgpu::VertexBufferLayout {
-                        array_stride: 80,
+                        array_stride: std::mem::size_of::<crate::ShadowInstance>() as u64,
                         step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &[
-                            wgpu::VertexAttribute {
-                                offset: 0,
-                                shader_location: 0,
-                                format: wgpu::VertexFormat::Float32x2,
-                            },
-                            wgpu::VertexAttribute {
-                                offset: 8,
-                                shader_location: 1,
-                                format: wgpu::VertexFormat::Float32x2,
-                            },
-                            wgpu::VertexAttribute {
-                                offset: 16,
-                                shader_location: 2,
-                                format: wgpu::VertexFormat::Float32x4,
-                            },
-                            wgpu::VertexAttribute {
-                                offset: 32,
-                                shader_location: 3,
-                                format: wgpu::VertexFormat::Float32x4,
-                            },
-                            wgpu::VertexAttribute {
-                                offset: 48,
-                                shader_location: 4,
-                                format: wgpu::VertexFormat::Float32x2,
-                            },
-                            wgpu::VertexAttribute {
-                                offset: 56,
-                                shader_location: 5,
-                                format: wgpu::VertexFormat::Float32x2,
-                            },
-                            wgpu::VertexAttribute {
-                                offset: 64,
-                                shader_location: 6,
-                                format: wgpu::VertexFormat::Float32x4,
-                            },
-                        ],
+                        attributes: &crate::SHADOW_INSTANCE_ATTRIBUTES,
                     }],
                 },
                 fragment: Some(crate::gpu_pipeline::FragmentState {

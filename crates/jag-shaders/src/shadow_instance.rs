@@ -21,6 +21,10 @@
 ///   loc 4: `clip_min` (xy) clip rect top-left
 ///   loc 5: `clip_max` (xy) clip rect bottom-right
 ///   loc 6: `clip_radii` (tl, tr, br, bl) clip corner radii
+///   loc 7: `owner` (cx, cy, half_w, half_h) knocked-out owner, local units
+///   loc 8: `owner_radii` (tl, tr, br, bl) owner corner radii, local units
+///   loc 9: `owner_inverse` (a, b, c, d) world-to-local linear part
+///   loc 10: `owner_inverse_translate` (e, f) world-to-local translation
 pub const SHADOW_INSTANCE_WGSL: &str = r#"
 struct ViewportUniform {
     scale: vec2<f32>,
@@ -40,6 +44,9 @@ struct VsOut {
     @location(5) @interpolate(flat) clip_min: vec2<f32>,
     @location(6) @interpolate(flat) clip_max: vec2<f32>,
     @location(7) @interpolate(flat) clip_radii: vec4<f32>,
+    @location(8) owner_p: vec2<f32>,
+    @location(9) @interpolate(flat) owner_half: vec2<f32>,
+    @location(10) @interpolate(flat) owner_radii: vec4<f32>,
 };
 
 @vertex
@@ -52,6 +59,10 @@ fn vs_main(
     @location(4) clip_min: vec2<f32>,
     @location(5) clip_max: vec2<f32>,
     @location(6) clip_radii: vec4<f32>,
+    @location(7) owner: vec4<f32>,
+    @location(8) owner_radii: vec4<f32>,
+    @location(9) owner_inverse: vec4<f32>,
+    @location(10) owner_inverse_translate: vec2<f32>,
 ) -> VsOut {
     let sigma = params.x;
     // The Gaussian tail is negligible past 3σ; pad a little for the AA edge.
@@ -78,6 +89,15 @@ fn vs_main(
     out.clip_min = clip_min;
     out.clip_max = clip_max;
     out.clip_radii = clip_radii;
+    // The owner test runs in the owner's local space. World-to-local is
+    // affine, so mapping the corners and interpolating is exact.
+    let local = vec2<f32>(
+        owner_inverse.x * world.x + owner_inverse.z * world.y + owner_inverse_translate.x,
+        owner_inverse.y * world.x + owner_inverse.w * world.y + owner_inverse_translate.y,
+    );
+    out.owner_p = local - owner.xy;
+    out.owner_half = owner.zw;
+    out.owner_radii = owner_radii;
     return out;
 }
 
@@ -184,12 +204,35 @@ fn outside_rounded_clip(point: vec2<f32>, clip_min: vec2<f32>, clip_max: vec2<f3
     return false;
 }
 
+// Fraction of the pixel outside the knocked-out owner (CSS clips an outer
+// shadow to outside the border box). CPU twin:
+// `jag_draw::outside_owner_coverage`; keep the two in lockstep.
+fn outside_owner(p: vec2<f32>, half: vec2<f32>, radii: vec4<f32>, pixel: f32) -> f32 {
+    if (half.x <= 0.0 || half.y <= 0.0) {
+        return 1.0;
+    }
+    var radius = select(radii.w, radii.x, p.y < 0.0);
+    if (p.x >= 0.0) {
+        radius = select(radii.z, radii.y, p.y < 0.0);
+    }
+    radius = clamp(radius, 0.0, min(half.x, half.y));
+    let q = abs(p) - half + vec2<f32>(radius, radius);
+    let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    return clamp(0.5 + distance / max(pixel, 1e-6), 0.0, 1.0);
+}
+
 @fragment
 fn fs_main(inp: VsOut) -> @location(0) vec4<f32> {
+    // Derivatives first, while control flow is still uniform: the local size
+    // of one device pixel antialiases the owner's edge at any scale.
+    let jx = dpdx(inp.owner_p);
+    let jy = dpdy(inp.owner_p);
+    let pixel = sqrt(abs(jx.x * jy.y - jx.y * jy.x));
     if (outside_rounded_clip(inp.world, inp.clip_min, inp.clip_max, inp.clip_radii)) {
         discard;
     }
-    let cov = coverage(inp.lower, inp.upper, inp.world, inp.params.x, inp.params.y);
+    let cov = coverage(inp.lower, inp.upper, inp.world, inp.params.x, inp.params.y)
+        * outside_owner(inp.owner_p, inp.owner_half, inp.owner_radii, pixel);
     // color is premultiplied linear; scaling by coverage keeps it premultiplied.
     return encode_output(inp.color * cov);
 }
@@ -233,6 +276,9 @@ struct VsOut {
     @location(5) @interpolate(flat) clip_min: vec2<f32>,
     @location(6) @interpolate(flat) clip_max: vec2<f32>,
     @location(7) @interpolate(flat) clip_radii: vec4<f32>,
+    @location(8) owner_p: vec2<f32>,
+    @location(9) @interpolate(flat) owner_half: vec2<f32>,
+    @location(10) @interpolate(flat) owner_radii: vec4<f32>,
 };
 
 @vertex
@@ -245,6 +291,10 @@ fn vs_main(
     @location(4) clip_min: vec2<f32>,
     @location(5) clip_max: vec2<f32>,
     @location(6) clip_radii: vec4<f32>,
+    @location(7) owner: vec4<f32>,
+    @location(8) owner_radii: vec4<f32>,
+    @location(9) owner_inverse: vec4<f32>,
+    @location(10) owner_inverse_translate: vec2<f32>,
 ) -> VsOut {
     let sigma = params.x;
     // The Gaussian tail is negligible past 3σ; pad a little for the AA edge.
@@ -271,6 +321,15 @@ fn vs_main(
     out.clip_min = clip_min;
     out.clip_max = clip_max;
     out.clip_radii = clip_radii;
+    // The owner test runs in the owner's local space. World-to-local is
+    // affine, so mapping the corners and interpolating is exact.
+    let local = vec2<f32>(
+        owner_inverse.x * world.x + owner_inverse.z * world.y + owner_inverse_translate.x,
+        owner_inverse.y * world.x + owner_inverse.w * world.y + owner_inverse_translate.y,
+    );
+    out.owner_p = local - owner.xy;
+    out.owner_half = owner.zw;
+    out.owner_radii = owner_radii;
     return out;
 }
 
@@ -377,6 +436,23 @@ fn outside_rounded_clip(point: vec2<f32>, clip_min: vec2<f32>, clip_max: vec2<f3
     return false;
 }
 
+// Fraction of the pixel outside the knocked-out owner (CSS clips an outer
+// shadow to outside the border box). CPU twin:
+// `jag_draw::outside_owner_coverage`; keep the two in lockstep.
+fn outside_owner(p: vec2<f32>, half: vec2<f32>, radii: vec4<f32>, pixel: f32) -> f32 {
+    if (half.x <= 0.0 || half.y <= 0.0) {
+        return 1.0;
+    }
+    var radius = select(radii.w, radii.x, p.y < 0.0);
+    if (p.x >= 0.0) {
+        radius = select(radii.z, radii.y, p.y < 0.0);
+    }
+    radius = clamp(radius, 0.0, min(half.x, half.y));
+    let q = abs(p) - half + vec2<f32>(radius, radius);
+    let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    return clamp(0.5 + distance / max(pixel, 1e-6), 0.0, 1.0);
+}
+
 fn lin_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let lo = c * 12.92;
     let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0/2.4)) - 0.055;
@@ -390,10 +466,16 @@ fn srgb_to_lin(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(inp: VsOut) -> @location(0) vec4<f32> {
+    // Derivatives first, while control flow is still uniform: the local size
+    // of one device pixel antialiases the owner's edge at any scale.
+    let jx = dpdx(inp.owner_p);
+    let jy = dpdy(inp.owner_p);
+    let pixel = sqrt(abs(jx.x * jy.y - jx.y * jy.x));
     if (outside_rounded_clip(inp.world, inp.clip_min, inp.clip_max, inp.clip_radii)) {
         discard;
     }
-    let cov = coverage(inp.lower, inp.upper, inp.world, inp.params.x, inp.params.y);
+    let cov = coverage(inp.lower, inp.upper, inp.world, inp.params.x, inp.params.y)
+        * outside_owner(inp.owner_p, inp.owner_half, inp.owner_radii, pixel);
     let color_a = inp.color.a;                       // shadow's own alpha
     // instance color is premultiplied LINEAR; recover straight linear then sRGB
     let straight_lin = select(vec3<f32>(0.0), inp.color.rgb / max(color_a, 1e-4), color_a > 0.0);
