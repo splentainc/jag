@@ -105,6 +105,7 @@ impl GraphicsEngine {
 mod box_shadow;
 mod color; // sRGB conversion helpers for ColorLinPremul
 mod compositor;
+mod decode_pool;
 mod display_list;
 mod dpi;
 mod hit_test;
