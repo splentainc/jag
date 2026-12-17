@@ -3,6 +3,9 @@ use crate::gpu_commands::CommandEncoderExt as _;
 use crate::gpu_texture::{Texture2dSpec, create_default_texture_view, create_texture_2d};
 use anyhow::{Context, Result};
 
+/// Zero-span bounds: the blur shader leaves tap coordinates untouched.
+pub const UNBOUNDED_BLUR: [f32; 4] = [0.0; 4];
+
 impl PassManager {
     pub fn mask_surface(
         &self,
@@ -301,7 +304,9 @@ impl PassManager {
         view
     }
 
-    /// Apply a separable Gaussian blur and return the final filtered texture view.
+    /// Apply a separable Gaussian blur over the whole surface and return the
+    /// final filtered texture view. Taps past the surface edge keep the
+    /// sampler's own edge behaviour.
     pub fn blur_surface(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -310,6 +315,23 @@ impl PassManager {
         height: u32,
         sigma: f32,
     ) -> wgpu::TextureView {
+        self.blur_surface_within(encoder, source, width, height, sigma, UNBOUNDED_BLUR)
+    }
+
+    /// Like [`Self::blur_surface`], but the kernel only reads inside `bounds`
+    /// (uv min x, min y, max x, max y): taps that fall outside are mirrored
+    /// back in, so content beyond the bounds never bleeds into the result.
+    /// An empty bounds span (see [`UNBOUNDED_BLUR`]) disables the mirroring.
+    pub fn blur_surface_within(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        sigma: f32,
+        bounds: [f32; 4],
+    ) -> wgpu::TextureView {
+        let [bx0, by0, bx1, by1] = bounds;
         let sigma = sigma
             * crate::dpi::logical_multiplier(self.logical_pixels, self.scale_factor, self.ui_scale);
         let make_target = |label| {
@@ -334,7 +356,9 @@ impl PassManager {
         let horizontal = self.blur_rgba.bind_group_with_params(
             &self.device,
             source,
-            &[1.0, 0.0, texel[0], texel[1], sigma, 0.0, 0.0, 0.0],
+            &[
+                1.0, 0.0, texel[0], texel[1], sigma, 0.0, 0.0, 0.0, bx0, by0, bx1, by1,
+            ],
         );
         {
             let mut pass =
@@ -359,7 +383,9 @@ impl PassManager {
         let vertical = self.blur_rgba.bind_group_with_params(
             &self.device,
             &ping_view,
-            &[0.0, 1.0, texel[0], texel[1], sigma, 0.0, 0.0, 0.0],
+            &[
+                0.0, 1.0, texel[0], texel[1], sigma, 0.0, 0.0, 0.0, bx0, by0, bx1, by1,
+            ],
         );
         {
             let mut pass =

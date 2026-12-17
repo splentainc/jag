@@ -98,6 +98,11 @@ pub struct BlurRenderer {
     pub param_buffer: wgpu::Buffer,
 }
 
+/// `BlurParams` in `SHADOW_BLUR_WGSL`: dir, texel, sigma, padding to the
+/// 16-byte boundary, then the bounds vec4.
+pub type BlurParams = [f32; 12];
+const BLUR_PARAMS_BYTES: u64 = std::mem::size_of::<BlurParams>() as u64;
+
 impl BlurRenderer {
     pub fn new(device: Arc<wgpu::Device>, target_format: wgpu::TextureFormat) -> Self {
         let shader = crate::gpu_bindings::create_wgsl_shader(
@@ -131,7 +136,7 @@ impl BlurRenderer {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: std::num::NonZeroU64::new(32),
+                        min_binding_size: std::num::NonZeroU64::new(BLUR_PARAMS_BYTES),
                     },
                     count: None,
                 },
@@ -180,7 +185,9 @@ impl BlurRenderer {
         let param_buffer = allocate_buffer_resource(
             &device,
             "shadow-blur-params",
-            32, // vec2 + vec2 + sigma + pad -> round up to 32
+            // Writers that only fill dir/texel/sigma leave the bounds zero,
+            // which the shader reads as "unbounded".
+            BLUR_PARAMS_BYTES,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
         Self {
@@ -221,7 +228,7 @@ impl BlurRenderer {
         &self,
         device: &wgpu::Device,
         tex_view: &wgpu::TextureView,
-        params: &[f32; 8],
+        params: &BlurParams,
     ) -> wgpu::BindGroup {
         let buffer = initialize_buffer_resource(
             device,

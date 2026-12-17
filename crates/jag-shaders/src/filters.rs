@@ -171,10 +171,29 @@ struct BlurParams {
     texel: vec2<f32>,    // 1/width, 1/height
     sigma: f32,          // blur sigma (radius ~ 3*sigma)
     _pad: f32,
+    bounds: vec4<f32>,   // uv min x, min y, max x, max y the kernel may read (byte 32)
 };
 @group(0) @binding(2) var<uniform> params: BlurParams;
 
 fn gauss(w: f32, s: f32) -> f32 { return exp(-0.5 * (w*w) / max(1e-6, s*s)); }
+
+// Reflect `t` back into [lo, hi] (repeatedly, like a mirrored tile), so taps
+// past the bounds read the content just inside the edge instead of whatever
+// lies beyond it. This is the edge mode browsers use for backdrop-filter.
+// An empty span means "no bounds": `t` is returned as is.
+fn mirror_into(t: f32, lo: f32, hi: f32) -> f32 {
+    let span = hi - lo;
+    if (span <= 0.0) {
+        return t;
+    }
+    let period = 2.0 * span;
+    var u = t - lo;
+    u = u - period * floor(u / period);
+    if (u > span) {
+        u = period - u;
+    }
+    return lo + u;
+}
 
 @fragment
 fn fs_main(inp: VsOut) -> @location(0) vec4<f32> {
@@ -188,8 +207,12 @@ fn fs_main(inp: VsOut) -> @location(0) vec4<f32> {
     for (var i: i32 = -r; i <= r; i = i + 1) {
         let fi = f32(i);
         let w = gauss(fi, sigma);
-        let ofs = params.dir * params.texel * fi;
-        let c = textureSample(in_tex, in_smp, inp.uv + ofs);
+        let p = inp.uv + params.dir * params.texel * fi;
+        let uv = vec2<f32>(
+            mirror_into(p.x, params.bounds.x, params.bounds.z),
+            mirror_into(p.y, params.bounds.y, params.bounds.w)
+        );
+        let c = textureSample(in_tex, in_smp, uv);
         acc = acc + c * w;
         norm = norm + w;
     }

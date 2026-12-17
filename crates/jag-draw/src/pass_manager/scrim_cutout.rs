@@ -331,12 +331,43 @@ impl PassManager {
             [width.max(1), height.max(1)],
         );
 
+        let logical =
+            crate::dpi::logical_multiplier(self.logical_pixels, self.scale_factor, self.ui_scale);
+        let x = draw.rect.x;
+        let y = draw.rect.y;
+        let w = draw.rect.w;
+        let h = draw.rect.h;
+        let corners = [
+            apply_transform_to_point([x, y], draw.transform),
+            apply_transform_to_point([x + w, y], draw.transform),
+            apply_transform_to_point([x + w, y + h], draw.transform),
+            apply_transform_to_point([x, y + h], draw.transform),
+        ];
+        // The blur may only read the element's own box (CSS backdrop-filter
+        // clips its input to the border box and mirrors at the edges). The
+        // bounds are the box's axis-aligned extent in uv space, which is the
+        // same mapping the composite quad's vertex shader uses below; a
+        // rotated box therefore mirrors at its bounding box, not its edges.
+        let to_uv = |p: [f32; 2]| {
+            [
+                (p[0] + self.scroll_offset[0]) * logical / width.max(1) as f32,
+                (p[1] + self.scroll_offset[1]) * logical / height.max(1) as f32,
+            ]
+        };
+        let uvs = corners.map(to_uv);
+        let blur_bounds = [
+            uvs.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min),
+            uvs.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min),
+            uvs.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max),
+            uvs.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max),
+        ];
+
         let mut filtered_views = Vec::with_capacity(draw.effects.len());
         for effect in &draw.effects {
             let input = filtered_views.last().unwrap_or(&snapshot.view);
             let output = match effect.clone() {
                 crate::FilterEffect::Blur(radius) if radius > 0.0 => {
-                    self.blur_surface(encoder, input, width, height, radius)
+                    self.blur_surface_within(encoder, input, width, height, radius, blur_bounds)
                 }
                 crate::FilterEffect::Blur(_) => continue,
                 crate::FilterEffect::ColorMatrix(matrix) => {
@@ -381,8 +412,6 @@ impl PassManager {
         }
         let filtered = filtered_views.last().unwrap_or(&snapshot.view);
 
-        let logical =
-            crate::dpi::logical_multiplier(self.logical_pixels, self.scale_factor, self.ui_scale);
         #[repr(C)]
         #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
         struct Params {
@@ -412,21 +441,8 @@ impl PassManager {
             pos: [f32; 2],
             z: f32,
         }
-        let x = draw.rect.x;
-        let y = draw.rect.y;
-        let w = draw.rect.w;
-        let h = draw.rect.h;
         let z = draw.z as f32;
-        let p0 = apply_transform_to_point([x, y], draw.transform);
-        let p1 = apply_transform_to_point([x + w, y], draw.transform);
-        let p2 = apply_transform_to_point([x + w, y + h], draw.transform);
-        let p3 = apply_transform_to_point([x, y + h], draw.transform);
-        let verts = [
-            BackdropVtx { pos: p0, z },
-            BackdropVtx { pos: p1, z },
-            BackdropVtx { pos: p2, z },
-            BackdropVtx { pos: p3, z },
-        ];
+        let verts = corners.map(|pos| BackdropVtx { pos, z });
         let idx: [u16; 6] = [0, 1, 2, 0, 2, 3];
         let vbuf = create_transient_upload(
             &self.device,
@@ -489,3 +505,7 @@ impl PassManager {
         allocator.release_texture(snapshot);
     }
 }
+
+#[cfg(test)]
+#[path = "backdrop_blur_tests.rs"]
+mod backdrop_blur_tests;
