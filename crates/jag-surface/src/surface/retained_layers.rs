@@ -166,6 +166,19 @@ impl RetainedLayers {
         let mut assets = Vec::new();
         for command in &mut commands {
             let transform = match command {
+                // The command itself carries the complete source. No file stamp
+                // exists for inline XML. Exclude external resources and fonts.
+                Command::DrawSvg {
+                    path, transform, ..
+                } if path.to_str().is_some_and(|s| {
+                    s.starts_with("inline-svg:")
+                        && !s.contains("href")
+                        && !s.contains("<text")
+                        && !s.contains("<image")
+                }) =>
+                {
+                    transform
+                }
                 Command::DrawSvg {
                     path, transform, ..
                 }
@@ -372,4 +385,31 @@ fn local_mask(mut mask: jag_draw::MaskEffect, origin: [f32; 2]) -> jag_draw::Mas
         ];
     }
     mask
+}
+
+#[test]
+fn inline_artwork_reuses_only_identical_self_contained_sources() {
+    let mut layers = RetainedLayers::default();
+    layers.set_budget(1024 * 1024);
+    let key = |source: &str| {
+        layers.key(
+            &[Command::DrawSvg {
+                path: format!("inline-svg:<svg>{source}</svg>").into(),
+                origin: [0.; 2],
+                max_size: [24.; 2],
+                style: None,
+                z: 0,
+                transform: jag_draw::Transform2D::translate(0., 0.),
+            }],
+            &SurfaceEffect::Opacity(1.),
+            [0.; 2],
+            [24; 2],
+            1.,
+            None,
+        )
+    };
+    let first = key("<rect/>").unwrap();
+    assert!(first == key("<rect/>").unwrap());
+    assert!(first != key("<circle/>").unwrap());
+    assert!(key("<image href='a.png'/>").is_none());
 }

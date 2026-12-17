@@ -94,8 +94,9 @@ pub struct Canvas {
         Option<RoundedRectClip>,
     )>, // (path, origin, size, fit, z, opacity, transform, device_clip, rounded_clip)
     pub(crate) backdrop_blur_draws: Vec<BackdropBlurDraw>,
-    /// Raw pixel data draws: (pixels_rgba, src_width, src_height, origin, dst_size, z, transform)
-    pub(crate) raw_image_draws: Vec<(RawImageDraw, Option<RoundedRectClip>)>,
+    /// Raw frames use a separate upload queue. Preserve the clip and
+    /// cumulative opacity from the draw site alongside each texture.
+    pub(crate) raw_image_draws: Vec<(RawImageDraw, Option<RoundedRectClip>, f32)>,
     pub(crate) dpi_scale: f32, // DPI scale factor for text rendering
     // Effective clip stack in device coordinates for direct text rendering.
     // Each entry is the intersection of all active clips at that depth.

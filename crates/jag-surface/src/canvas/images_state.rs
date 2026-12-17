@@ -271,6 +271,7 @@ impl Canvas {
                 clip: device_clip,
             },
             rounded,
+            self.current_opacity(),
         ));
     }
 

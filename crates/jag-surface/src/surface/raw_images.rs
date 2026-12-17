@@ -21,10 +21,10 @@ impl JagSurface {
     /// kept per draw index and recreated only when the source size changes.
     pub(super) fn prepare_raw_image_draws(
         &mut self,
-        raw_draws: &[(RawImageDraw, Option<RoundedRectClip>)],
+        raw_draws: &[(RawImageDraw, Option<RoundedRectClip>, f32)],
         prepared: &mut Vec<PreparedImage>,
     ) {
-        for (i, (raw_draw, rounded)) in raw_draws.iter().enumerate() {
+        for (i, (raw_draw, rounded, opacity)) in raw_draws.iter().enumerate() {
             if raw_draw.src_width == 0 || raw_draw.src_height == 0 {
                 continue;
             }
@@ -85,8 +85,9 @@ impl JagSurface {
                 }
             }
 
-            // Skip rendering if no cached texture exists (no pixels uploaded yet)
-            if self.pass.try_get_image_view(&raw_path).is_none() {
+            // Keep hidden frames in their original texture slots and accept
+            // updates. A later visible draw may reuse them without pixels.
+            if *opacity <= 0.0 || self.pass.try_get_image_view(&raw_path).is_none() {
                 continue;
             }
 
@@ -108,7 +109,7 @@ impl JagSurface {
                 transformed_origin,
                 raw_draw.dst_size,
                 raw_draw.z,
-                1.0,
+                *opacity,
                 jag_draw::Transform2D::identity(),
                 raw_draw.clip,
                 rounded.map(Into::into),
