@@ -217,31 +217,15 @@ impl Canvas {
         dst_size: [f32; 2],
         z: i32,
     ) {
-        // Skip draws entirely outside the active clip rect.
-        if let Some(clip) = self.clip_rect_local() {
-            let bounds = Rect {
-                x: origin[0],
-                y: origin[1],
-                w: dst_size[0],
-                h: dst_size[1],
-            };
-            if intersect_rect(bounds, clip).is_none() {
-                return;
-            }
-        }
-        let device_clip = self.clip_stack.last().copied().flatten();
-        let transform = self.painter.current_transform();
-        self.raw_image_draws.push(RawImageDraw {
+        self.draw_raw_image_with_dirty_rects(
             pixels,
             src_width,
             src_height,
             origin,
             dst_size,
             z,
-            transform,
-            dirty_rects: Vec::new(), // Full frame update
-            clip: device_clip,
-        });
+            Vec::new(),
+        );
     }
 
     /// Queue raw pixel data with dirty rects for partial update.
@@ -271,17 +255,23 @@ impl Canvas {
         }
         let device_clip = self.clip_stack.last().copied().flatten();
         let transform = self.painter.current_transform();
-        self.raw_image_draws.push(RawImageDraw {
-            pixels,
-            src_width,
-            src_height,
-            origin,
-            dst_size,
-            z,
-            transform,
-            dirty_rects,
-            clip: device_clip,
-        });
+        // Replaced content can add a rectangular clip inside the rounded
+        // overflow clip of its container. Preserve both for texture replay.
+        let rounded = self.rounded_clip_stack.iter().rev().find_map(|clip| *clip);
+        self.raw_image_draws.push((
+            RawImageDraw {
+                pixels,
+                src_width,
+                src_height,
+                origin,
+                dst_size,
+                z,
+                transform,
+                dirty_rects,
+                clip: device_clip,
+            },
+            rounded,
+        ));
     }
 
     pub fn push_transform(&mut self, t: Transform2D) {

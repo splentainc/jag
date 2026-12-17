@@ -1,6 +1,6 @@
 //! Raw pixel draws (video frames, WebView pixels) become image quads.
 use super::{JagSurface, apply_transform_to_point, set_last_raw_image_rect};
-use crate::canvas::RawImageDraw;
+use crate::canvas::{RawImageDraw, RoundedRectClip};
 use jag_draw::wgpu;
 use std::sync::Arc;
 
@@ -21,10 +21,10 @@ impl JagSurface {
     /// kept per draw index and recreated only when the source size changes.
     pub(super) fn prepare_raw_image_draws(
         &mut self,
-        raw_draws: &[RawImageDraw],
+        raw_draws: &[(RawImageDraw, Option<RoundedRectClip>)],
         prepared: &mut Vec<PreparedImage>,
     ) {
-        for (i, raw_draw) in raw_draws.iter().enumerate() {
+        for (i, (raw_draw, rounded)) in raw_draws.iter().enumerate() {
             if raw_draw.src_width == 0 || raw_draw.src_height == 0 {
                 continue;
             }
@@ -111,7 +111,7 @@ impl JagSurface {
                 1.0,
                 jag_draw::Transform2D::identity(),
                 raw_draw.clip,
-                None, // no rounded clip for raw images
+                rounded.map(Into::into),
             ));
         }
     }

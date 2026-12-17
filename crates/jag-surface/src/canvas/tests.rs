@@ -167,35 +167,7 @@ mod side_channel_opacity_tests {
         );
     }
 
-    #[test]
-    fn svg_side_channel_captures_rounded_clip() {
-        let mut canvas = test_canvas();
-        canvas.push_clip_rounded_rect(RoundedRect {
-            rect: Rect {
-                x: 8.0,
-                y: 12.0,
-                w: 40.0,
-                h: 40.0,
-            },
-            radii: RoundedRadii {
-                tl: 20.0,
-                tr: 20.0,
-                br: 20.0,
-                bl: 20.0,
-            },
-        });
-
-        canvas.draw_svg("avatar.svg", [8.0, 12.0], [40.0, 40.0], 7);
-
-        let rounded_clip = canvas.svg_draws[0]
-            .8
-            .expect("SVG draw should carry the active rounded clip");
-        assert_eq!(rounded_clip.rect.x, 8.0);
-        assert_eq!(rounded_clip.rect.y, 12.0);
-        assert_eq!(rounded_clip.rect.w, 40.0);
-        assert_eq!(rounded_clip.rect.h, 40.0);
-        assert_eq!(rounded_clip.radii, [20.0, 20.0, 20.0, 20.0]);
-    }
+    mod rounded_clip;
 }
 
 #[cfg(test)]
