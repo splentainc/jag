@@ -352,6 +352,12 @@ impl PassManager {
         let ping_view = create_default_texture_view(&ping);
         let output_view = create_default_texture_view(&output);
         let texel = [1.0 / width as f32, 1.0 / height as f32];
+        // Every tap is mirrored into the bounds, so no pixel outside them is
+        // ever read by the next pass or by the compositing quad. Rasterizing
+        // only that rectangle (plus one texel so linear sampling at the edge
+        // finds real data) keeps a bounded blur from paying for the whole
+        // surface; a zero span means the old whole-surface blur.
+        let scissor = blur_scissor(bounds, width, height);
 
         let horizontal = self.blur_rgba.bind_group_with_params(
             &self.device,
@@ -377,6 +383,9 @@ impl PassManager {
                     occlusion_query_set: None,
                     timestamp_writes: None,
                 });
+            if let Some([x, y, w, h]) = scissor {
+                pass.set_scissor_rect(x, y, w, h);
+            }
             self.blur_rgba.record(&mut pass, &horizontal);
         }
 
@@ -404,8 +413,33 @@ impl PassManager {
                     occlusion_query_set: None,
                     timestamp_writes: None,
                 });
+            if let Some([x, y, w, h]) = scissor {
+                pass.set_scissor_rect(x, y, w, h);
+            }
             self.blur_rgba.record(&mut pass, &vertical);
         }
         output_view
     }
+}
+
+/// Pixel rectangle `[x, y, w, h]` covering uv `bounds` on a `width`×`height`
+/// target, grown by one texel on each side and clamped to the target. `None`
+/// for an empty span (unbounded blur).
+fn blur_scissor(bounds: [f32; 4], width: u32, height: u32) -> Option<[u32; 4]> {
+    let [bx0, by0, bx1, by1] = bounds;
+    if bx1 <= bx0 || by1 <= by0 {
+        return None;
+    }
+    let lo = |v: f32, size: u32| ((v * size as f32).floor() - 1.0).max(0.0).min(size as f32) as u32;
+    let hi = |v: f32, size: u32| ((v * size as f32).ceil() + 1.0).max(0.0).min(size as f32) as u32;
+    let (x0, x1) = (lo(bx0, width), hi(bx1, width));
+    let (y0, y1) = (lo(by0, height), hi(by1, height));
+    // wgpu rejects an empty scissor; a box entirely off the target still
+    // rasterizes one texel, which nothing reads.
+    Some([
+        x0.min(width - 1),
+        y0.min(height - 1),
+        (x1 - x0).max(1),
+        (y1 - y0).max(1),
+    ])
 }
