@@ -1,9 +1,22 @@
 //! Conservative visibility in the final viewport, even inside flat 3D groups.
 use anyhow::Result;
 use jag_draw::{
-    Command, DisplayList, FilterEffect, Viewport,
+    Command, DisplayList, FilterEffect, Rect, Viewport,
     spatial::{self, Matrix4},
 };
+
+pub(super) fn scroll_plane_ink(commands: &[Command], viewport: Viewport) -> Result<Option<Rect>> {
+    // Use the compositor's normal clip and filter bounds in plane coordinates.
+    let mut enclosed = Vec::with_capacity(commands.len() + 2);
+    enclosed.push(Command::PushOpacity(1.0));
+    enclosed.extend_from_slice(commands);
+    enclosed.push(Command::PopOpacity);
+    let plan = jag_draw::build_compositor_plan(&DisplayList {
+        viewport,
+        commands: enclosed,
+    })?;
+    Ok(plan.surfaces.first().and_then(|plane| plane.bounds))
+}
 
 pub(super) fn expands(commands: &[Command]) -> bool {
     commands.iter().any(|c| {

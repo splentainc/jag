@@ -34,7 +34,7 @@ fn coplanar_contents(commands: &[Command]) -> bool {
         _ => true,
     })
 }
-fn expand_retained(commands: &[Command]) -> Vec<Command> {
+fn expand_retained(commands: &[Command], inside_plane: bool) -> Vec<Command> {
     commands
         .iter()
         .flat_map(|c| match c {
@@ -42,8 +42,8 @@ fn expand_retained(commands: &[Command]) -> Vec<Command> {
                 scene,
                 base,
                 inputs,
-            } if contains_spatial(&scene.commands) => {
-                expand_retained(&scene.resolve(*base, inputs))
+            } if inside_plane || contains_spatial(&scene.commands) => {
+                expand_retained(&scene.resolve(*base, inputs), inside_plane)
             }
             _ => vec![c.clone()],
         })
@@ -73,7 +73,22 @@ impl JagSurface {
         provider: Option<&Arc<dyn TextProvider + Send + Sync>>,
         key: &str,
     ) -> Result<Option<(ExternalTextureId, Rect)>> {
-        let commands = self.flatten_scroll_layers(&commands, viewport, provider)?;
+        let scale =
+            jag_draw::logical_multiplier(self.logical_pixels, self.dpi_scale, self.ui_scale);
+        // Scroll owners inside the plane have not been projected yet. The
+        // window clip can miss their ink even when the final plane is on screen.
+        let commands = if commands
+            .iter()
+            .any(|command| matches!(command, Command::PushScrollLayer { .. }))
+        {
+            let Some(ink) = visibility::scroll_plane_ink(&commands, viewport)? else {
+                return Ok(None);
+            };
+            self.check_spatial_extent(ink.w * scale, ink.h * scale)?;
+            self.flatten_scroll_layers_in_rect(&commands, ink, scale, provider)?
+        } else {
+            commands
+        };
         let commands = self.flatten_unbounded_effect_groups(&commands, viewport, provider)?;
         let Some(bounds) = commands
             .iter()
@@ -82,17 +97,11 @@ impl JagSurface {
         else {
             return Ok(None);
         };
-        let scale =
-            jag_draw::logical_multiplier(self.logical_pixels, self.dpi_scale, self.ui_scale);
         let x = (bounds.x * scale).floor() / scale;
         let y = (bounds.y * scale).floor() / scale;
         let w = ((bounds.x + bounds.w - x) * scale).ceil().max(1.) as u32;
         let h = ((bounds.y + bounds.h - y) * scale).ceil().max(1.) as u32;
-        anyhow::ensure!(
-            w <= self.device.limits().max_texture_dimension_2d
-                && h <= self.device.limits().max_texture_dimension_2d,
-            "spatial layer exceeds device texture limits: {w}x{h}"
-        );
+        self.check_spatial_extent(w as f32, h as f32)?;
         let geometry = LayerGeometry {
             origin: [x, y],
             logical_size: [w as f32 / scale, h as f32 / scale],
@@ -152,6 +161,15 @@ impl JagSurface {
             },
         )))
     }
+    fn check_spatial_extent(&self, width: f32, height: f32) -> Result<()> {
+        let limit = self.device.limits().max_texture_dimension_2d as f32;
+        anyhow::ensure!(
+            width <= limit && height <= limit,
+            "spatial layer exceeds device texture limits: {width}x{height}"
+        );
+        Ok(())
+    }
+
     fn spatial_planes(
         &mut self,
         layer: &SpatialLayer,
@@ -164,7 +182,7 @@ impl JagSurface {
         key: &str,
     ) -> Result<()> {
         let mut layer = layer.clone();
-        layer.commands = expand_retained(&layer.commands);
+        layer.commands = expand_retained(&layer.commands, true);
         let matrix = spatial::multiply(parent, Matrix4::from_array(layer.matrix));
         if layer.backface_hidden && spatial::back_facing(matrix) {
             return Ok(());
@@ -294,7 +312,7 @@ impl JagSurface {
         parent_key: &str,
     ) -> Result<Vec<Command>> {
         let mut result = Vec::new();
-        let commands = expand_retained(commands);
+        let commands = expand_retained(commands, false);
         for (index, command) in commands.iter().enumerate() {
             let Command::DrawSpatialLayer(layer) = command else {
                 result.push(command.clone());
