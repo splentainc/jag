@@ -33,6 +33,47 @@ mod side_channel_opacity_tests {
     }
 
     #[test]
+    fn moving_a_gradient_mask_reuses_its_pixels() {
+        let mut canvas = test_canvas();
+        let stops = [(0.0, [0; 4]), (1.0, [255; 4])].map(|(t, c)| {
+            let color = ColorLinPremul::from_srgba_u8(c);
+            (t, color)
+        });
+        for y in [8016.158_f32, 8013.424, -48.734825] {
+            let tile = Rect {
+                x: -46.0,
+                y,
+                w: 40.0,
+                h: 40.0,
+            };
+            let brush = jag_draw::Brush::RadialGradient {
+                center: [-26.0, y + 20.0],
+                radius: 20.0,
+                stops: stops.to_vec(),
+            };
+            canvas
+                .resolve_generated_mask_pattern(
+                    tile,
+                    tile,
+                    [40.0; 2],
+                    [false; 2],
+                    &brush,
+                    jag_draw::MaskMode::Alpha,
+                )
+                .unwrap();
+        }
+        let [first, rest @ ..] = &canvas.generated_mask_textures[..] else {
+            panic!("masks were not generated");
+        };
+        assert!(
+            rest.iter()
+                .all(|mask| std::sync::Arc::ptr_eq(&mask.pixels, &first.pixels))
+        );
+        let alpha = |x: usize| first.pixels[(20 * first.width as usize + x) * 4 + 3];
+        assert!(alpha(20) < 20 && alpha(0) > 230, "centered in the tile");
+    }
+
+    #[test]
     fn svg_effect_scope_routes_draw_into_display_list() {
         let mut canvas = test_canvas();
         canvas.push_opacity(0.5);

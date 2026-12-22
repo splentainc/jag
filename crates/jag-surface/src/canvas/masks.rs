@@ -69,18 +69,27 @@ impl Canvas {
         )?;
         let identity = [1., 0., 0., 1., 0., 0.];
         let step = [tile_rect.w, tile_rect.h];
+        let (local_tile, local_brush) = tile_local(tile_rect, brush);
         let key = super::mask_cache::gradient(
-            tile_rect,
-            tile_rect,
+            local_tile,
+            local_tile,
             step,
             [false; 2],
-            brush,
+            &local_brush,
             identity,
             [width, height],
         );
         let pixels = super::mask_cache::pixels(key, || {
             raster_generated_gradient(
-                tile_rect, tile_rect, tile_rect, step, [false; 2], width, height, brush, identity,
+                local_tile,
+                local_tile,
+                local_tile,
+                step,
+                [false; 2],
+                width,
+                height,
+                &local_brush,
+                identity,
                 stops,
             )
         });
@@ -215,6 +224,33 @@ fn gradient_stops(brush: &Brush) -> Option<&[(f32, jag_draw::ColorLinPremul)]> {
     }
 }
 
+/// The tile and brush relative to the tile's origin, so moving an element, as
+/// layout animations do, reuses its raster.
+fn tile_local(tile: Rect, brush: &Brush) -> (Rect, Brush) {
+    // Subtracting page coordinates leaves f32 noise of about 1/1000 px on long
+    // pages. Snapping to 1/256 px, which is invisible, keeps cache keys equal.
+    const SNAP: f32 = 256.0;
+    let local = |point: &mut [f32; 2]| {
+        point[0] = ((point[0] - tile.x) * SNAP).round() / SNAP;
+        point[1] = ((point[1] - tile.y) * SNAP).round() / SNAP;
+    };
+    let mut brush = brush.clone();
+    match &mut brush {
+        Brush::LinearGradient { start, end, .. } => {
+            local(start);
+            local(end);
+        }
+        Brush::RadialGradient { center, .. } | Brush::ConicGradient { center, .. } => local(center),
+        Brush::Solid(_) => {}
+    }
+    let tile = Rect {
+        x: 0.0,
+        y: 0.0,
+        ..tile
+    };
+    (tile, brush)
+}
+
 fn raster_generated_gradient(
     rect: Rect,
     paint_rect: Rect,
@@ -227,6 +263,13 @@ fn raster_generated_gradient(
     transform: [f32; 6],
     stops: &[(f32, jag_draw::ColorLinPremul)],
 ) -> Vec<u8> {
+    let [a, b, c, d, e, f] =
+        inverse_transform(transform).expect("validated mask transform must invert");
+    // Encoding a stop costs several `powf` calls, so do it once, not per pixel.
+    let stops: Vec<_> = stops
+        .iter()
+        .map(|(offset, color)| (*offset, color.to_srgba_u8()))
+        .collect();
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         for x in 0..width {
@@ -236,7 +279,10 @@ fn raster_generated_gradient(
                 // so upload rows bottom-to-top to preserve scene-space Y.
                 rect.y + (height as f32 - y as f32 - 0.5) * rect.h / height as f32,
             ];
-            let local = inverse_transform_point(world, transform);
+            let local = [
+                a * world[0] + c * world[1] + e,
+                b * world[0] + d * world[1] + f,
+            ];
             if local[0] < paint_rect.x
                 || local[0] > paint_rect.x + paint_rect.w
                 || local[1] < paint_rect.y
@@ -250,7 +296,7 @@ fn raster_generated_gradient(
                 continue;
             };
             let t = gradient_position(brush, sample);
-            pixels.extend_from_slice(&sample_stops(stops, t));
+            pixels.extend_from_slice(&sample_stops(&stops, t));
         }
     }
     pixels
@@ -276,15 +322,6 @@ fn pattern_point(
         axis(point[0], tile.x, tile.w, step[0], repeat[0])?,
         axis(point[1], tile.y, tile.h, step[1], repeat[1])?,
     ])
-}
-
-fn inverse_transform_point(point: [f32; 2], transform: [f32; 6]) -> [f32; 2] {
-    let inverse = inverse_transform(transform).expect("validated mask transform must invert");
-    let [a, b, c, d, e, f] = inverse;
-    [
-        a * point[0] + c * point[1] + e,
-        b * point[0] + d * point[1] + f,
-    ]
 }
 
 pub(super) fn inverse_transform(transform: [f32; 6]) -> Option<[f32; 6]> {
@@ -323,12 +360,12 @@ fn gradient_position(brush: &Brush, point: [f32; 2]) -> f32 {
     }
 }
 
-fn sample_stops(stops: &[(f32, jag_draw::ColorLinPremul)], t: f32) -> [u8; 4] {
+fn sample_stops(stops: &[(f32, [u8; 4])], t: f32) -> [u8; 4] {
     if t < stops[0].0 {
-        return stops[0].1.to_srgba_u8();
+        return stops[0].1;
     }
     let Some(upper) = stops.iter().position(|stop| stop.0 > t) else {
-        return stops[stops.len() - 1].1.to_srgba_u8();
+        return stops[stops.len() - 1].1;
     };
     let lower = upper.saturating_sub(1);
     let span = stops[upper].0 - stops[lower].0;
@@ -337,8 +374,8 @@ fn sample_stops(stops: &[(f32, jag_draw::ColorLinPremul)], t: f32) -> [u8; 4] {
     } else {
         1.0
     };
-    let a = stops[lower].1.to_srgba_u8();
-    let b = stops[upper].1.to_srgba_u8();
+    let a = stops[lower].1;
+    let b = stops[upper].1;
     std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * mix).round() as u8)
 }
 
@@ -352,10 +389,7 @@ mod tests {
 
     #[test]
     fn samples_linear_gradient_midpoint_in_srgb() {
-        let stops = [
-            (0.0, ColorLinPremul::from_srgba_u8([0, 0, 0, 0])),
-            (1.0, ColorLinPremul::from_srgba_u8([255, 255, 255, 255])),
-        ];
+        let stops = [(0.0, [0; 4]), (1.0, [255; 4])];
         assert_eq!(sample_stops(&stops, 0.5), [128; 4]);
     }
 
