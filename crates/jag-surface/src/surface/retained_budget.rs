@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use jag_draw::ExternalTextureId;
 
 const DEFAULT_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_ADAPTIVE_BYTES: u64 = 128 * 1024 * 1024;
+/// Per-surface GPU memory ceiling. A 2296x1700 page with several full-window
+/// masked groups composites about 47M layer pixels a frame at 8 bytes each;
+/// below that, layers which did not change are redrawn every frame.
+const MAX_ADAPTIVE_BYTES: u64 = 384 * 1024 * 1024;
 
 pub(super) struct RetainedBudget {
     bytes: u64,

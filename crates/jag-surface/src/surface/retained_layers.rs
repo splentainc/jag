@@ -31,7 +31,9 @@ pub(super) struct LayerKey {
     scale: f32,
     provider: Option<Arc<dyn TextProvider + Send + Sync>>,
     font_tag: u64,
-    children: Vec<(ExternalTextureId, u64)>,
+    /// Pixel revisions of sampled textures, in draw order. Their ids are only
+    /// frame-local names, so the commands and effect carry a cleared id.
+    children: Vec<u64>,
     assets: Vec<(std::path::PathBuf, jag_draw::AssetStamp)>,
 }
 
@@ -52,18 +54,25 @@ impl PartialEq for LayerKey {
     }
 }
 
+const CLEARED_ID: ExternalTextureId = ExternalTextureId(0);
+
 struct Entry {
     key: LayerKey,
     view: Arc<wgpu::TextureView>,
     bytes: u64,
     charge: u64,
-    revision: u64,
     used: u64,
 }
 
 #[derive(Default)]
 pub(super) struct RetainedLayers {
-    entries: HashMap<ExternalTextureId, Entry>,
+    /// Pixels by revision. Ids shift when a layer appears or disappears, so
+    /// lookup matches content and `owners` is only the first guess.
+    entries: HashMap<u64, Entry>,
+    owners: HashMap<ExternalTextureId, u64>,
+    /// Revisions an id moved away from; dropped unless another id used them.
+    superseded: Vec<u64>,
+    frame_start: u64,
     current: HashMap<ExternalTextureId, u64>,
     budget: RetainedBudget,
     resident: u64,
@@ -82,7 +91,15 @@ impl RetainedLayers {
     }
 
     pub fn begin_frame(&mut self) {
+        for revision in std::mem::take(&mut self.superseded) {
+            if !self.used_this_frame(revision) {
+                self.remove(revision);
+            }
+        }
+        self.frame_start = self.clock;
         self.budget.begin_frame();
+        // Content lookup still finds pixels whose id was not drawn last frame.
+        self.owners.retain(|id, _| self.current.contains_key(id));
         self.current.clear();
         self.stats = Default::default();
     }
@@ -90,6 +107,8 @@ impl RetainedLayers {
     pub fn clear(&mut self) {
         self.budget.clear();
         self.entries.clear();
+        self.owners.clear();
+        self.superseded.clear();
         self.current.clear();
         self.resident = 0;
         self.budget_usage = 0;
@@ -129,17 +148,17 @@ impl RetainedLayers {
             | SurfaceEffect::ColorMatrix(_)
             | SurfaceEffect::DropShadow(_) => effect.clone(),
             SurfaceEffect::Mask(mask) => {
-                children.push((mask.texture_id, *self.current.get(&mask.texture_id)?));
-                SurfaceEffect::Mask(local_mask(*mask, origin))
+                children.push(*self.current.get(&mask.texture_id)?);
+                let mut mask = local_mask(*mask, origin);
+                mask.texture_id = CLEARED_ID;
+                SurfaceEffect::Mask(mask)
             }
             SurfaceEffect::MaskGroup(group) => {
                 let mut group = group.clone();
                 for layer in &mut group.layers {
-                    children.push((
-                        layer.mask.texture_id,
-                        *self.current.get(&layer.mask.texture_id)?,
-                    ));
+                    children.push(*self.current.get(&layer.mask.texture_id)?);
                     layer.mask = local_mask(layer.mask, origin);
+                    layer.mask.texture_id = CLEARED_ID;
                 }
                 SurfaceEffect::MaskGroup(group)
             }
@@ -218,7 +237,8 @@ impl RetainedLayers {
                 } => {
                     // Only a child produced by this compositor in this frame
                     // has a trustworthy revision. Video/canvas textures bypass.
-                    children.push((*texture_id, *self.current.get(texture_id)?));
+                    children.push(*self.current.get(texture_id)?);
+                    *texture_id = CLEARED_ID;
                     if transform.m[..4] == [1.0, 0.0, 0.0, 1.0] {
                         rect.x += transform.m[4] - origin[0];
                         rect.y += transform.m[5] - origin[1];
@@ -245,7 +265,8 @@ impl RetainedLayers {
                 Command::DrawCompositeTile {
                     texture_id, rect, ..
                 } => {
-                    children.push((*texture_id, *self.current.get(texture_id)?));
+                    children.push(*self.current.get(texture_id)?);
+                    *texture_id = CLEARED_ID;
                     rect.x -= origin[0];
                     rect.y -= origin[1];
                     continue;
@@ -256,7 +277,8 @@ impl RetainedLayers {
                     quad,
                     ..
                 } => {
-                    children.push((*texture_id, *self.current.get(texture_id)?));
+                    children.push(*self.current.get(texture_id)?);
+                    *texture_id = CLEARED_ID;
                     bounds.x -= origin[0];
                     bounds.y -= origin[1];
                     for point in quad {
@@ -291,17 +313,43 @@ impl RetainedLayers {
         id: ExternalTextureId,
         key: &LayerKey,
     ) -> Option<Arc<wgpu::TextureView>> {
-        let entry = self.entries.get_mut(&id)?;
-        if entry.key != *key {
-            return None;
-        }
-        self.budget.observe(id, entry.charge);
+        let matches = |revision: &u64| self.entries.get(revision).is_some_and(|e| e.key == *key);
+        let revision = self
+            .owners
+            .get(&id)
+            .copied()
+            .filter(matches)
+            .or_else(|| self.entries.keys().copied().find(matches))?;
+        self.own(id, revision);
         self.clock += 1;
+        let entry = self.entries.get_mut(&revision)?;
+        self.budget.observe(id, entry.charge);
         entry.used = self.clock;
-        self.current.insert(id, entry.revision);
+        self.current.insert(id, revision);
         self.stats.hits += 1;
         self.stats.reused_pixels += u64::from(key.pixels[0]) * u64::from(key.pixels[1]);
         Some(entry.view.clone())
+    }
+
+    fn own(&mut self, id: ExternalTextureId, revision: u64) {
+        if let Some(old) = self.owners.insert(id, revision)
+            && old != revision
+        {
+            self.superseded.push(old);
+        }
+    }
+
+    fn used_this_frame(&self, revision: u64) -> bool {
+        self.entries
+            .get(&revision)
+            .is_some_and(|e| e.used > self.frame_start)
+    }
+
+    fn remove(&mut self, revision: u64) {
+        if let Some(old) = self.entries.remove(&revision) {
+            self.resident -= old.bytes;
+            self.budget_usage -= old.charge;
+        }
     }
 
     pub fn rasterized(&mut self, eligible: bool, pixels: [u32; 2]) {
@@ -320,10 +368,6 @@ impl RetainedLayers {
         view: Arc<wgpu::TextureView>,
         bytes: u64,
     ) {
-        if let Some(old) = self.entries.remove(&id) {
-            self.resident -= old.bytes;
-            self.budget_usage -= old.charge;
-        }
         self.current.remove(&id);
         let charge = bytes.max(MIN_ENTRY_CHARGE);
         self.budget.observe(id, charge);
@@ -331,37 +375,46 @@ impl RetainedLayers {
         if charge > budget {
             return;
         }
+        // This id's previous pixels are replaced, so they go before live layers.
+        self.superseded.extend(self.owners.remove(&id));
         while self.budget_usage > budget - charge {
-            let Some(old_id) = self
+            if let Some(index) = self
+                .superseded
+                .iter()
+                .position(|revision| !self.used_this_frame(*revision))
+            {
+                let old = self.superseded.swap_remove(index);
+                self.remove(old);
+                continue;
+            }
+            let Some(old) = self
                 .entries
                 .iter()
                 // A frame which exceeds the budget must still reuse its
                 // resident subset. Evicting tiles already used this frame
                 // makes a sequential scan redraw the entire set every time.
-                .filter(|(id, _)| !self.current.contains_key(id))
+                .filter(|(_, e)| e.used <= self.frame_start)
                 .min_by_key(|(_, e)| e.used)
-                .map(|(id, _)| *id)
+                .map(|(revision, _)| *revision)
             else {
                 return;
             };
-            let old = self.entries.remove(&old_id).unwrap();
-            self.resident -= old.bytes;
-            self.budget_usage -= old.charge;
+            self.remove(old);
             self.stats.evictions += 1;
         }
         self.clock += 1;
         self.revision += 1;
+        self.owners.insert(id, self.revision);
         self.current.insert(id, self.revision);
         self.resident += bytes;
         self.budget_usage += charge;
         self.entries.insert(
-            id,
+            self.revision,
             Entry {
                 key,
                 view,
                 bytes,
                 charge,
-                revision: self.revision,
                 used: self.clock,
             },
         );
