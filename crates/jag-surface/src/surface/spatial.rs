@@ -6,6 +6,8 @@ use jag_draw::{
     spatial::{self, Matrix4, SpatialLayer},
 };
 use std::sync::Arc;
+#[path = "spatial_order.rs"]
+mod order;
 #[path = "spatial_visibility.rs"]
 mod visibility;
 fn contains_spatial(commands: &[Command]) -> bool {
@@ -330,33 +332,17 @@ impl JagSurface {
                 visibility_transform,
                 &key,
             )?;
-            planes.sort_by(|a, b| {
-                let depth = |p: &Plane| {
-                    let points = spatial::camera_clip(&p.quad);
-                    points.iter().map(|p| p[2] / p[3]).sum::<f32>() / points.len().max(1) as f32
-                };
-                depth(a).total_cmp(&depth(b))
-            });
-            let depths: Vec<f32> = planes
-                .iter()
-                .flat_map(|p| spatial::camera_clip(&p.quad))
-                .map(|p| p[2] / p[3])
-                .filter(|z| z.is_finite())
-                .collect();
-            let min = depths.iter().copied().fold(f32::INFINITY, f32::min);
-            let max = depths.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let middle = (min + max) * 0.5;
-            let span = (max - min).max(1.);
-            let projected: Vec<_> = planes
+            // A fully transparent plane has no pixels, only depth to get wrong.
+            planes.retain(|p| p.opacity > 0.);
+            let quads: Vec<_> = planes.iter().map(|p| (p.quad, p.bounds)).collect();
+            let projected: Vec<_> = order::back_to_front(&quads)
                 .into_iter()
-                .map(|p| Command::DrawProjectedTexture {
-                    opacity: p.opacity,
-                    texture_id: p.id,
-                    bounds: p.bounds,
+                .map(|(index, quad)| Command::DrawProjectedTexture {
+                    opacity: planes[index].opacity,
+                    texture_id: planes[index].id,
+                    bounds: planes[index].bounds,
                     z: 0,
-                    quad: p
-                        .quad
-                        .map(|v| [v[0], v[1], -(v[2] - middle * v[3]) / span * 0.8, v[3]]),
+                    quad,
                 })
                 .collect();
             if let Some((texture_id, rect)) =

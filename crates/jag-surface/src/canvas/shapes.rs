@@ -285,17 +285,8 @@ impl Canvas {
                 w: radii[0] * 2.0,
                 h: radii[1] * 2.0,
             };
-            // Skip if any part overflows the clip (ellipse geometry can't be
-            // CPU-clipped, so we reject unless fully contained).
-            if let Some(clipped) = intersect_rect(bounds, clip) {
-                let fully_inside = (clipped.x - bounds.x).abs() < 0.5
-                    && (clipped.y - bounds.y).abs() < 0.5
-                    && (clipped.w - bounds.w).abs() < 0.5
-                    && (clipped.h - bounds.h).abs() < 0.5;
-                if !fully_inside {
-                    return;
-                }
-            } else {
+            // The scissor trims a partly visible ellipse.
+            if intersect_rect(bounds, clip).is_none() {
                 return;
             }
         }
