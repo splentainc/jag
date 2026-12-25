@@ -292,6 +292,7 @@ impl PassManager {
             external_texture_lifetimes: Default::default(),
             composite_direct: Default::default(),
             composite_offscreen: Default::default(),
+            svg_offscreen_slots: Vec::new(),
         }
     }
 

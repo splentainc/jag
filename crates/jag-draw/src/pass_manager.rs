@@ -287,6 +287,7 @@ pub struct PassManager {
     >,
     composite_direct: composite_resources::CompositeResources,
     composite_offscreen: composite_resources::CompositeResources,
+    svg_offscreen_slots: Vec<Option<quad_prep::SvgSlot>>,
 }
 
 // Vertex structures for unified rendering

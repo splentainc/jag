@@ -1,9 +1,7 @@
 //! Image/SVG/external-texture GPU resource preparation for `render_unified`.
 //!
-//! Verbatim extractions of the per-quad resource-build loops that previously
-//! lived inline in `render_unified`. They create all buffers and bind groups
-//! (fully owned values) before the render pass so the resources outlive the
-//! pass. No logic changed during extraction.
+//! Offscreen SVGs can share immutable buffers and bindings across frames.
+//! A slot matches only the same default-view texture and all its draw inputs.
 
 use super::{ImageQuadVtx, PassManager, composite_resources::ExtResource};
 use crate::gpu_transfer::create_transient_upload;
@@ -38,6 +36,26 @@ type SvgViewEntry<'a> = (
     Option<crate::Rect>,
     Option<&'a crate::RoundedRectClipGpu>,
 );
+
+// Bound both the number of bind groups and the raster storage they can
+// retain after SVG cache eviction (at most 4 MiB of RGBA8 icon texels).
+const MAX_ICONS: usize = 64;
+const MAX_ICON_SIDE: u32 = 128;
+
+#[derive(PartialEq)]
+struct SvgKey {
+    texture: wgpu::Texture,
+    quad: [[f32; 2]; 4],
+    z: f32,
+    opacity: f32,
+    clip: Option<crate::Rect>,
+    rounded: Option<crate::RoundedRectClipGpu>,
+}
+
+pub(super) struct SvgSlot {
+    key: SvgKey,
+    resource: ImageResource,
+}
 
 #[allow(clippy::type_complexity)]
 impl PassManager {
@@ -270,12 +288,32 @@ impl PassManager {
     }
 
     pub(super) fn prep_svg_offscreen(
-        &self,
+        &mut self,
         svg_views_off: &[SvgViewEntry<'_>],
     ) -> (Vec<i32>, Vec<ImageResource>) {
-        let mut svg_z_vals_off: Vec<i32> = Vec::new();
-        let mut svg_resources_off: Vec<ImageResource> = Vec::new();
-        for (view_scaled, quad, z_val, opacity, clip, rounded_clip) in svg_views_off.iter() {
+        let mut depths = Vec::with_capacity(svg_views_off.len());
+        let mut resources = Vec::with_capacity(svg_views_off.len());
+        self.svg_offscreen_slots
+            .resize_with(svg_views_off.len().min(MAX_ICONS), || None);
+        for (index, entry) in svg_views_off.iter().enumerate() {
+            let (view_scaled, quad, z_val, opacity, clip, rounded_clip) = entry;
+            depths.push(*z_val as i32);
+            let texture = view_scaled.texture();
+            let key = (index < MAX_ICONS && texture.width().max(texture.height()) <= MAX_ICON_SIDE)
+                .then(|| SvgKey {
+                    texture: texture.clone(),
+                    quad: *quad,
+                    z: *z_val,
+                    opacity: *opacity,
+                    clip: *clip,
+                    rounded: rounded_clip.copied(),
+                });
+            if let Some(slot) = self.svg_offscreen_slots.get(index).and_then(Option::as_ref)
+                && Some(&slot.key) == key.as_ref()
+            {
+                resources.push(slot.resource.clone());
+                continue;
+            }
             let verts = [
                 ImageQuadVtx {
                     zw: [0., 1.],
@@ -329,12 +367,18 @@ impl PassManager {
                 *rounded_clip,
             );
 
-            svg_z_vals_off.push(*z_val as i32);
-            svg_resources_off.push((
+            let resource = (
                 vbuf, ibuf, vp_bg_svg, z_bg_svg, tex_bg, params_bg, z_buf_svg, params_buf, *clip,
-            ));
+            );
+            if let Some(slot) = self.svg_offscreen_slots.get_mut(index) {
+                *slot = key.map(|key| SvgSlot {
+                    key,
+                    resource: resource.clone(),
+                });
+            }
+            resources.push(resource);
         }
-        (svg_z_vals_off, svg_resources_off)
+        (depths, resources)
     }
 
     pub(super) fn prep_ext_offscreen(
@@ -371,3 +415,7 @@ impl PassManager {
         (z_values, resources)
     }
 }
+
+#[cfg(test)]
+#[path = "svg_slot_tests.rs"]
+mod svg_slot_tests;
