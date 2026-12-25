@@ -1,5 +1,4 @@
-//! `PassManager` methods (targets). Verbatim extraction from the
-//! former monolithic `pass_manager.rs`; no logic changed.
+//! Render target allocation and lifetime management.
 
 use super::{PassManager, PassTargets};
 use crate::allocator::{RenderAllocator, TexKey};
@@ -125,6 +124,16 @@ impl PassManager {
         self.blitter.record(&mut pass, &bg);
     }
 
+    /// Drop scratch attachments after submission when the renderer goes idle.
+    /// The next frame recreates them at its current size. Preserve the color
+    /// intermediate for snapshots and callers that load the previous image.
+    pub fn release_idle_attachments(&mut self) {
+        self.depth_texture = None;
+        self.scrim_stencil_tex = None;
+        self.smaa_edges = None;
+        self.smaa_weights = None;
+    }
+
     /// Ensure depth texture is allocated and matches the given dimensions.
     /// Depth texture is used for z-ordering across all element types (solids, text, images, SVGs).
     pub fn ensure_depth_texture(
@@ -219,6 +228,46 @@ impl PassManager {
                 allocator.release_texture(old);
             }
             self.smaa_weights = Some(allocator.allocate_texture(key));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn idle_release_preserves_color_and_recreates_scratch_at_current_size() {
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
+                .unwrap();
+        let (device, _) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let device = Arc::new(device);
+        let mut allocator = RenderAllocator::new(device.clone());
+        let mut pass = PassManager::new(device, wgpu::TextureFormat::Rgba8Unorm);
+        pass.ensure_intermediate_texture(&mut allocator, 64, 32);
+        let color = pass.intermediate_texture.as_ref().unwrap().texture.clone();
+        for width in [64, 64, 128] {
+            pass.ensure_depth_texture(&mut allocator, width, 32);
+            pass.ensure_scrim_stencil_texture(&mut allocator, width, 32);
+            pass.ensure_smaa_textures(&mut allocator, width, 32);
+            for attachment in [
+                &pass.depth_texture,
+                &pass.scrim_stencil_tex,
+                &pass.smaa_edges,
+                &pass.smaa_weights,
+            ] {
+                assert_eq!(attachment.as_ref().unwrap().key.width, width);
+            }
+            pass.release_idle_attachments();
+            pass.release_idle_attachments();
+            assert!(pass.depth_texture.is_none());
+            assert!(pass.scrim_stencil_tex.is_none());
+            assert!(pass.smaa_edges.is_none());
+            assert!(pass.smaa_weights.is_none());
+            assert_eq!(pass.intermediate_texture.as_ref().unwrap().texture, color);
+            assert_eq!(allocator.idle_texture_bytes(), 0);
         }
     }
 }
