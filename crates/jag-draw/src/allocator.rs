@@ -110,6 +110,17 @@ impl RenderAllocator {
         self.profile_idle_storage();
     }
 
+    /// Drop all idle textures and buffers. Resources in use are unaffected.
+    pub fn clear_idle(&mut self) {
+        self.texture_pool.clear();
+        self.buffer_pool.clear();
+    }
+
+    /// Bytes held by idle textures.
+    pub fn idle_texture_bytes(&self) -> u64 {
+        self.texture_pool.bytes()
+    }
+
     fn profile_idle_storage(&self) {
         if std::env::var_os("JAG_PROFILE_ALLOCATOR").is_some() {
             eprintln!(

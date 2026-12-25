@@ -62,6 +62,7 @@ impl JagSurface {
             native_extended_color_composition: false,
             extended_group_pass: None,
             allocator,
+            target_size: (0, 0),
             direct: false,
             preserve_surface: false,
             use_intermediate: true,
@@ -124,6 +125,14 @@ impl JagSurface {
     }
     pub fn has_pending_image_loads(&self) -> bool {
         self.pending_image_loads
+    }
+    /// Pooled targets match exact sizes, so a resize strands the old ones.
+    /// Call once the frame's targets have released their previous textures.
+    pub(super) fn discard_resized_targets(&mut self, width: u32, height: u32) {
+        if self.target_size != (width, height) {
+            self.target_size = (width, height);
+            self.allocator.clear_idle();
+        }
     }
     pub fn allocator_mut(&mut self) -> &mut RenderAllocator {
         &mut self.allocator

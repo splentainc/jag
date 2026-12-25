@@ -70,6 +70,8 @@ impl JagSurface {
             std::mem::swap(&mut old.svg_cache, &mut pass.svg_cache);
         }
         self.pass = pass;
+        // Pooled targets use the previous composition format.
+        self.allocator.clear_idle();
         self.frame_cache = None;
         self.retained_layers.clear();
         self.scroll_tiles = Default::default();

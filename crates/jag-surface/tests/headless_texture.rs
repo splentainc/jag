@@ -1,5 +1,5 @@
 //! A headless frame can be rendered into a texture the caller owns.
-use jag_draw::{ColorLinPremul, wgpu};
+use jag_draw::{Brush, ColorLinPremul, wgpu};
 use jag_surface::JagSurface;
 use std::sync::Arc;
 
@@ -95,4 +95,44 @@ fn a_target_of_the_wrong_size_or_format_is_refused() {
         canvas.clear(ColorLinPremul::from_srgba_u8([1, 2, 3, 255]));
         assert!(surface.end_frame_into_texture(canvas, &texture).is_err());
     }
+}
+
+#[test]
+fn resizing_or_changing_blend_space_does_not_strand_pooled_targets() {
+    let (device, queue) = gpu();
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let mut surface = JagSurface::new(device.clone(), queue, format);
+    let idle_after = |surface: &mut JagSurface, size: u32| {
+        let texture = target(&device, size, size, format);
+        let mut canvas = surface.begin_frame(size, size);
+        // Groups of different sizes share a pass, which pools the other's depth.
+        for side in [16.0, 32.0] {
+            canvas.push_opacity(0.5);
+            canvas.fill_rect(
+                0.0,
+                0.0,
+                side,
+                side,
+                Brush::Solid(ColorLinPremul::from_srgba_u8([10, 20, 30, 255])),
+                0,
+            );
+            canvas.pop_opacity();
+        }
+        surface.end_frame_into_texture(canvas, &texture).unwrap();
+        surface.allocator_mut().idle_texture_bytes()
+    };
+
+    for size in [64, 96, 128] {
+        assert_eq!(idle_after(&mut surface, size), 0, "resized to {size}");
+    }
+    let mut pooled = 0;
+    for _ in 0..3 {
+        surface.set_logical_pixels(false);
+        pooled = idle_after(&mut surface, 128);
+        surface.set_logical_pixels(true);
+        pooled = pooled.max(idle_after(&mut surface, 128));
+    }
+    assert!(pooled > 0, "the groups should have pooled a target");
+    surface.set_web_color_composition(true);
+    assert_eq!(surface.allocator_mut().idle_texture_bytes(), 0);
 }

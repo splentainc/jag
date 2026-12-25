@@ -94,6 +94,7 @@ impl JagSurface {
         // Ensure depth texture is allocated for z-ordering (Phase 1 of depth buffer implementation)
         self.pass
             .ensure_depth_texture(&mut self.allocator, width, height);
+        self.discard_resized_targets(width, height);
 
         // Extract unified scene data (solids + text/image/svg draws) from the display list.
         let device_scale =

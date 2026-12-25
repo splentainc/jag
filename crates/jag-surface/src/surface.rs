@@ -211,6 +211,8 @@ pub struct JagSurface {
     native_extended_color_composition: bool,
     extended_group_pass: Option<deferred_pass::DeferredPass>,
     allocator: RenderAllocator,
+    /// Size of the last frame's targets.
+    target_size: (u32, u32),
     /// When true, render directly to the surface; otherwise render offscreen then composite.
     direct: bool,
     /// When true, preserve existing surface content (LoadOp::Load) instead of clearing.

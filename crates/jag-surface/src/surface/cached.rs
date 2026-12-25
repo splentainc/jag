@@ -242,6 +242,7 @@ impl JagSurface {
         // Ensure depth texture for z-ordering
         self.pass
             .ensure_depth_texture(&mut self.allocator, width, height);
+        self.discard_resized_targets(width, height);
 
         // Extract unified scene data
         let device_scale =
