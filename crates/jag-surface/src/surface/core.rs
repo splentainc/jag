@@ -39,6 +39,7 @@ impl JagSurface {
             max_mask_dimension: self.device.limits().max_texture_dimension_2d,
             url_mask_textures: Vec::new(),
             next_generated_mask_texture_id: 0x6000_0000_0000_0000,
+            svg_preparation: Default::default(),
         }
     }
 

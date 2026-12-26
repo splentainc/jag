@@ -12,6 +12,8 @@ use super::{
 
 const TILE: i32 = 512;
 const GUTTER: i32 = 1;
+/// Physical pixels that a tile at the edge can reach past the viewport.
+pub(crate) const TILE_REACH: i32 = TILE + GUTTER;
 mod compiled;
 mod raster;
 use raster::RasterRun;

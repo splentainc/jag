@@ -20,6 +20,7 @@ pub use image_resources::ImageResourceBindings;
 mod scroll_scene;
 mod shapes;
 mod spatial;
+mod svg_preparation;
 pub use scroll_scene::{RetainedScrollScene, ScrollSceneCapture};
 mod text;
 mod text_extra;
@@ -117,6 +118,8 @@ pub struct Canvas {
     pub(crate) max_mask_dimension: u32,
     pub(crate) url_mask_textures: Vec<UrlMaskTexture>,
     pub(crate) next_generated_mask_texture_id: u64,
+    /// Keeps SVGs drawn by workers until this canvas and its clones are gone.
+    pub(crate) svg_preparation: jag_draw::SvgPreparation,
 }
 
 #[derive(Clone)]

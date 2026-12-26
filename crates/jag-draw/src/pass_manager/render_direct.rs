@@ -129,9 +129,7 @@ impl PassManager {
         for (path, origin, max_size, style, _z, opacity, transform, clip, rounded_clip) in
             svg_draws.iter()
         {
-            if let Some((_view, w, h)) =
-                self.rasterize_svg_to_view(std::path::Path::new(path), 1.0, *style, queue)
-            {
+            if let Some((w, h)) = crate::svg::intrinsic_svg_size(path, style.unwrap_or_default()) {
                 let base_w = w.max(1) as f32;
                 let base_h = h.max(1) as f32;
                 let plan = crate::svg_scale::svg_raster_plan(

@@ -18,7 +18,7 @@ mod opacity;
 mod precision;
 mod raw_images;
 mod retained_layers;
-mod scroll_tiles;
+pub(crate) mod scroll_tiles;
 mod spatial;
 mod text_mask;
 

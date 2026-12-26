@@ -1,6 +1,6 @@
 use crate::gpu_texture::{Texture2dSpec, create_texture_2d, upload_texture_2d};
 use crate::scene::ColorLinPremul;
-use crate::svg_fontdb::{render_svg_to_pixmap, svg_font_db};
+use crate::svg_fontdb::{parse_svg, render_svg_to_pixmap, svg_font_db};
 use crate::svg_scale::RasterScaleKey;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,12 @@ use std::sync::Arc;
 mod image_metrics;
 pub use image_metrics::SvgImageMetrics;
 use image_metrics::collect_inline_images;
+#[path = "svg_sizes.rs"]
+mod sizes;
+pub(crate) use sizes::intrinsic_svg_size;
+#[path = "svg_workers.rs"]
+mod workers;
+pub use workers::SvgPreparation;
 
 /// Pluggable provider for embedded SVG icon bytes.
 ///
@@ -128,6 +134,17 @@ struct CacheKey {
     style: SvgStyleKey,
 }
 
+impl CacheKey {
+    fn new(path: &Path, scale: RasterScaleKey, style: SvgStyle) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            stamp: crate::AssetStamp::read(path),
+            scale,
+            style: style.into(),
+        }
+    }
+}
+
 type OffscreenIntrinsicSizes = HashMap<(PathBuf, crate::AssetStamp), Option<(u32, u32)>>;
 
 struct CacheEntry {
@@ -156,6 +173,7 @@ pub struct SvgRasterCache {
     max_bytes: usize,
     total_bytes: usize,
     max_tex_size: u32,
+    drawn: u64,
 }
 
 impl SvgRasterCache {
@@ -168,6 +186,7 @@ impl SvgRasterCache {
             device,
             map: HashMap::new(),
             offscreen_sizes: HashMap::new(),
+            drawn: 0,
             lru: VecDeque::new(),
             current_tick: 0,
             max_bytes,
@@ -196,6 +215,7 @@ impl SvgRasterCache {
     fn insert(&mut self, key: CacheKey, entry: CacheEntry) {
         self.current_tick = self.current_tick.wrapping_add(1);
         self.total_bytes += entry.bytes;
+        workers::raster_stored(&key);
         self.map.insert(key.clone(), entry);
         self.lru.push_back(key);
         self.evict_if_needed();
@@ -205,6 +225,7 @@ impl SvgRasterCache {
         while self.total_bytes > self.max_bytes {
             if let Some(old_key) = self.lru.pop_front() {
                 if let Some(entry) = self.map.remove(&old_key) {
+                    workers::raster_dropped(&old_key);
                     self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
                     // dropping `entry.tex` releases GPU memory eventually
                 }
@@ -264,6 +285,11 @@ impl SvgRasterCache {
         size
     }
 
+    /// SVGs drawn by this cache's own thread, not by a worker beforehand.
+    pub fn drawn(&self) -> u64 {
+        self.drawn
+    }
+
     /// Rasterize (or fetch from cache) an SVG file to an RGBA8 sRGB texture for a given scale.
     /// Returns a cloneable `wgpu::Texture` and its dimensions.
     /// Optional style parameter allows overriding fill, stroke, and stroke-width.
@@ -275,47 +301,24 @@ impl SvgRasterCache {
         queue: &wgpu::Queue,
     ) -> Option<(std::sync::Arc<wgpu::Texture>, u32, u32)> {
         let scale_b = RasterScaleKey::from_scale(scale)?;
-        let style_key = SvgStyleKey::from(style);
-        let key = CacheKey {
-            path: path.to_path_buf(),
-            stamp: crate::AssetStamp::read(path),
-            scale: scale_b,
-            style: style_key,
-        };
+        let key = CacheKey::new(path, scale_b, style);
         if self.map.contains_key(&key) {
             self.touch(&key);
             let e = self.map.get(&key).unwrap();
             return Some((e.tex.clone(), e.width, e.height));
         }
 
-        // Read SVG data. Prefer the actual file on disk when it exists,
-        // falling back to built-in embedded bytes for chrome icons that
-        // may not have a corresponding file (e.g. bare "icon.svg" names).
-        let mut data = svg_bytes(path)?;
-
-        // Apply style overrides by modifying the SVG XML if needed
-        if style.fill.is_some() || style.stroke.is_some() || style.stroke_width.is_some() {
-            data = apply_style_overrides_to_xml(&data, style)?;
+        let raster = match workers::take(&key) {
+            Some(raster) => raster,
+            None => {
+                self.drawn += 1;
+                SvgRaster::draw(path, scale_b, style, self.max_tex_size)?
+            }
+        };
+        let (w, h) = (raster.width, raster.height);
+        if w.max(h) > self.max_tex_size {
+            return None;
         }
-
-        // Rasterize to an RGBA pixmap. `<text>` glyphs resolve through the
-        // shared SVG font database (system fonts plus any host-registered
-        // fallback) so chart labels render even where system fonts are absent.
-        let fonts = svg_font_db();
-        let (pixmap, tree) = render_svg_to_pixmap(
-            &data,
-            scale_b.as_f32(),
-            &fonts,
-            svg_resource_dir(path),
-            self.max_tex_size,
-        )?;
-        let w = pixmap.width();
-        let h = pixmap.height();
-        // tiny-skia premultiplies in sRGB space. The GPU samples this sRGB
-        // texture in linear light, so first undo that premultiplication, then
-        // premultiply in linear light and encode for the texture. This also
-        // makes bilinear filtering preserve color across transparent edges.
-        let rgba = crate::svg_pixels::rgba(pixmap.pixels());
 
         let tex = create_texture_2d(
             &self.device,
@@ -327,7 +330,7 @@ impl SvgRasterCache {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             },
         );
-        upload_texture_2d(queue, &tex, [0, 0], [w, h], w * 4, &rgba);
+        upload_texture_2d(queue, &tex, [0, 0], [w, h], w * 4, &raster.rgba);
 
         let bytes = (w as usize) * (h as usize) * 4;
         let tex_arc = Arc::new(tex);
@@ -335,22 +338,73 @@ impl SvgRasterCache {
             tex: tex_arc.clone(),
             width: w,
             height: h,
-            intrinsic_size: intrinsic_size(&tree),
-            images: if path.to_str().is_some_and(|source| {
-                source.starts_with("inline-svg:") && source.contains("elementtiming")
-            }) {
-                let mut images = HashMap::new();
-                collect_inline_images(tree.root(), &mut images);
-                images
-            } else {
-                HashMap::new()
-            },
+            intrinsic_size: raster.intrinsic_size,
+            images: raster.images,
             last_tick: self.current_tick,
             bytes,
         };
         self.insert(key, entry);
         Some((tex_arc, w, h))
     }
+}
+
+impl Drop for SvgRasterCache {
+    fn drop(&mut self) {
+        self.map.keys().for_each(workers::raster_dropped);
+    }
+}
+
+/// Pixels ready to upload, with what the document says about itself.
+struct SvgRaster {
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    intrinsic_size: (u32, u32),
+    images: HashMap<String, SvgImageMetrics>,
+}
+
+impl SvgRaster {
+    fn draw(path: &Path, scale: RasterScaleKey, style: SvgStyle, max_size: u32) -> Option<Self> {
+        let data = svg_source(path, style)?;
+        // `<text>` glyphs resolve through the shared SVG font database (system
+        // fonts plus any host-registered fallback) so chart labels render even
+        // where system fonts are absent.
+        let (pixmap, tree) = render_svg_to_pixmap(
+            &data,
+            scale.as_f32(),
+            &svg_font_db(),
+            svg_resource_dir(path),
+            max_size,
+        )?;
+        let mut images = HashMap::new();
+        if path.to_str().is_some_and(|source| {
+            source.starts_with("inline-svg:") && source.contains("elementtiming")
+        }) {
+            collect_inline_images(tree.root(), &mut images);
+        }
+        Some(Self {
+            // tiny-skia premultiplies in sRGB space. The GPU samples this sRGB
+            // texture in linear light, so first undo that premultiplication, then
+            // premultiply in linear light and encode for the texture. This also
+            // makes bilinear filtering preserve color across transparent edges.
+            rgba: crate::svg_pixels::rgba(pixmap.pixels()),
+            width: pixmap.width(),
+            height: pixmap.height(),
+            intrinsic_size: intrinsic_size(&tree),
+            images,
+        })
+    }
+}
+
+/// SVG data with its style overrides. Prefer the actual file on disk when it
+/// exists, falling back to built-in embedded bytes for chrome icons that may
+/// not have a corresponding file (e.g. bare "icon.svg" names).
+fn svg_source(path: &Path, style: SvgStyle) -> Option<Vec<u8>> {
+    let data = svg_bytes(path)?;
+    if style.fill.is_some() || style.stroke.is_some() || style.stroke_width.is_some() {
+        return apply_style_overrides_to_xml(&data, style);
+    }
+    Some(data)
 }
 
 fn intrinsic_size(tree: &usvg::Tree) -> (u32, u32) {

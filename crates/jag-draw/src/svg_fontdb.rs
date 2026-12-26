@@ -101,6 +101,23 @@ pub(crate) fn build_svg_fontdb<'a>(
     }
 }
 
+/// Parse SVG bytes, resolving `<text>` through `fonts`.
+pub(crate) fn parse_svg(
+    data: &[u8],
+    fonts: &SvgFontDb,
+    resources_dir: Option<PathBuf>,
+) -> Option<usvg::Tree> {
+    let mut opt = usvg::Options {
+        resources_dir,
+        fontdb: fonts.db.clone(),
+        ..usvg::Options::default()
+    };
+    if let Some(family) = fonts.default_family.clone() {
+        opt.font_family = family;
+    }
+    usvg::Tree::from_data(data, &opt).ok()
+}
+
 /// Rasterize SVG bytes to an RGBA pixmap at `scale`, using `fonts` for `<text>`.
 ///
 /// Shared by the GPU upload path and tests so the font-resolution behaviour is
@@ -113,15 +130,7 @@ pub(crate) fn render_svg_to_pixmap(
     resources_dir: Option<PathBuf>,
     max_tex_size: u32,
 ) -> Option<(tiny_skia::Pixmap, usvg::Tree)> {
-    let mut opt = usvg::Options {
-        resources_dir,
-        fontdb: fonts.db.clone(),
-        ..usvg::Options::default()
-    };
-    if let Some(family) = fonts.default_family.clone() {
-        opt.font_family = family;
-    }
-    let tree = usvg::Tree::from_data(data, &opt).ok()?;
+    let tree = parse_svg(data, fonts, resources_dir)?;
     let size = tree.size().to_int_size();
     let (w0, h0): (u32, u32) = (size.width().max(1), size.height().max(1));
     let w = ((w0 as f32) * scale).round() as u32;

@@ -81,6 +81,7 @@ mod tests {
             max_mask_dimension: 8192,
             url_mask_textures: Vec::new(),
             next_generated_mask_texture_id: 0x6000_0000_0000_0000,
+            svg_preparation: Default::default(),
         }
     }
 

@@ -12,6 +12,17 @@ pub struct ScrollBinding {
     pub basis: [f32; 4],
 }
 
+impl ScrollBinding {
+    /// How far live inputs have moved the content since it was painted.
+    pub(crate) fn moved(&self, inputs: &ScrollInputs) -> [f32; 2] {
+        let value = inputs.get(&self.key).copied().unwrap_or(self.value);
+        let dx = (value[0] - self.value[0]) * self.factor[0];
+        let dy = (value[1] - self.value[1]) * self.factor[1];
+        let [a, b, c, d] = self.basis;
+        [a * dx + c * dy, b * dx + d * dy]
+    }
+}
+
 #[derive(Clone)]
 pub struct ScrollScene {
     pub id: u64,
@@ -67,11 +78,9 @@ impl ScrollScene {
                     binding,
                 } => {
                     let value = inputs.get(&binding.key).copied().unwrap_or(binding.value);
-                    let dx = (value[0] - binding.value[0]) * binding.factor[0];
-                    let dy = (value[1] - binding.value[1]) * binding.factor[1];
-                    let [a, b, c, d] = binding.basis;
-                    delta[0] += a * dx + c * dy;
-                    delta[1] += b * dx + d * dy;
+                    let moved = binding.moved(inputs);
+                    delta[0] += moved[0];
+                    delta[1] += moved[1];
                     deltas.push(delta);
                     let mut transform = *transforms.last().unwrap();
                     transform.m[4] += delta[0];
