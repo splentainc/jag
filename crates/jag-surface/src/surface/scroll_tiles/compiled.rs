@@ -265,17 +265,18 @@ impl CompiledScene {
     // Effect bindings can require a new scene each frame while its text and
     // geometry remain unchanged. Reuse exact content-space runs from the last
     // compilation, including ink bounds and tile bins. A changed run alone
-    // recompiles; a structural change safely misses subsequent ordinal slots.
+    // recompiles, keeping the bounds of its unchanged commands; a structural
+    // change safely misses subsequent ordinal slots.
     fn raster_run(&mut self, commands: Vec<Command>, previous: Option<&Self>) -> Arc<RasterRun> {
-        let cached = previous
-            .and_then(|old| old.runs.get(self.runs.len()))
-            .filter(|run| run.commands == commands);
+        let old = previous.and_then(|old| old.runs.get(self.runs.len()));
+        let cached = old.filter(|run| run.commands == commands);
         let data = cached.cloned().unwrap_or_else(|| {
             Arc::new(RasterRun::new(
                 commands,
                 self.scale,
                 self.source.dpi_scale,
                 self.source.provider.as_ref(),
+                old.map(Arc::as_ref),
             ))
         });
         self.runs.push(data.clone());
@@ -329,15 +330,15 @@ impl JagSurface {
             let value = Arc::new(CompiledScene::new(
                 source.clone(),
                 scale,
-                self.scroll_tiles.last_compiled.as_deref(),
+                self.scroll_tiles.previous(),
             )?);
-            self.scroll_tiles.last_compiled = Some(value.clone());
             if self.scroll_tiles.compiled.len() >= 4 {
                 self.scroll_tiles.compiled.clear();
             }
             self.scroll_tiles.compiled.insert(stamp, value.clone());
             value
         };
+        self.scroll_tiles.remember(&compiled);
         let mut deltas = vec![[base.m[4] - source.base.m[4], base.m[5] - source.base.m[5]]];
         for property in compiled.properties.iter().skip(1) {
             let mut delta = deltas[property.parent];

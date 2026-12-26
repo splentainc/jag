@@ -11,16 +11,23 @@ pub(super) struct RasterRun {
 }
 
 impl RasterRun {
+    /// `previous` must have been measured with the same `dpi` and fonts.
     pub fn new(
         commands: Vec<Command>,
         scale: f32,
         dpi: f32,
         provider: Option<&Arc<dyn TextProvider + Send + Sync>>,
+        previous: Option<&Self>,
     ) -> Self {
         let z = commands.iter().filter_map(Command::z_index).min();
         let bounds: Vec<_> = commands
             .iter()
-            .map(|c| ink_bounds(c, dpi, provider))
+            .enumerate()
+            .map(|(index, command)| {
+                previous
+                    .and_then(|old| old.unchanged_bounds(command, index, commands.len()))
+                    .unwrap_or_else(|| ink_bounds(command, dpi, provider))
+            })
             .collect();
         let tight = bounds
             .iter()
@@ -68,6 +75,23 @@ impl RasterRun {
             large,
             bounds,
         }
+    }
+
+    /// The bounds of an equal command at the same distance from the start or
+    /// the end of this run. Measuring text rasterizes it, so one changed
+    /// command must not remeasure the text around it.
+    fn unchanged_bounds(
+        &self,
+        command: &Command,
+        index: usize,
+        len: usize,
+    ) -> Option<Option<Rect>> {
+        let from_end = (index + self.commands.len()).checked_sub(len);
+        [Some(index), from_end]
+            .into_iter()
+            .flatten()
+            .find(|&at| self.commands.get(at) == Some(command))
+            .map(|at| self.bounds[at])
     }
 
     pub fn tile_commands(&self, x: i32, y: i32, tile: Rect) -> Vec<Command> {
@@ -163,3 +187,7 @@ fn ink_bounds(
         _ => jag_draw::command_bounds(command),
     }
 }
+
+#[cfg(test)]
+#[path = "raster_tests.rs"]
+mod tests;

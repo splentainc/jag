@@ -18,7 +18,11 @@ use raster::RasterRun;
 
 #[derive(Default)]
 pub(super) struct ScrollTiles {
-    last_compiled: Option<Arc<compiled::CompiledScene>>,
+    /// The latest compilation at each position in the frame's drawing order,
+    /// so that a window and its page do not replace each other.
+    last_compiled: Vec<Arc<compiled::CompiledScene>>,
+    /// Scenes composed so far in this frame.
+    composed: usize,
     compiled: HashMap<(u64, u64, u32), Arc<compiled::CompiledScene>>,
     ids: HashMap<(String, usize, i32, i32), (ExternalTextureId, u64)>,
     frame: u64,
@@ -28,10 +32,26 @@ pub(super) struct ScrollTiles {
 impl ScrollTiles {
     pub fn begin_frame(&mut self) {
         self.frame += 1;
+        self.last_compiled.truncate(self.composed);
+        self.composed = 0;
         // Texture residency is independently bounded by RetainedLayers. Drop
         // identities for departed documents and distant, long-unseen tiles.
         self.ids
             .retain(|_, (_, seen)| self.frame.saturating_sub(*seen) < 120);
+    }
+
+    /// What was compiled last at the position of the scene composed next.
+    fn previous(&self) -> Option<&compiled::CompiledScene> {
+        self.last_compiled.get(self.composed).map(Arc::as_ref)
+    }
+
+    fn remember(&mut self, scene: &Arc<compiled::CompiledScene>) {
+        if let Some(last) = self.last_compiled.get_mut(self.composed) {
+            *last = scene.clone();
+        } else {
+            self.last_compiled.push(scene.clone());
+        }
+        self.composed += 1;
     }
 
     fn id(&mut self, owner: &str, segment: usize, x: i32, y: i32) -> ExternalTextureId {
@@ -365,7 +385,7 @@ impl JagSurface {
                     let next = segments.entry(key.clone()).or_default();
                     let segment = *next;
                     *next += 1;
-                    let data = RasterRun::new(commands, scale, self.dpi_scale, provider);
+                    let data = RasterRun::new(commands, scale, self.dpi_scale, provider, None);
                     let owner = Owner { key, origin };
                     self.composite_scroll_run(
                         &data, &owner, segment, clip, scale, provider, &mut out,

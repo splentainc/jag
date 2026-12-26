@@ -113,3 +113,28 @@ fn run_reuse_respects_font_generation_provider_dpi_and_raster_scale() {
     let changed = CompiledScene::new(scene(0., false, 2., provider), 2., Some(&first)).unwrap();
     assert!(!Arc::ptr_eq(&first.runs[0], &changed.runs[0]));
 }
+
+#[test]
+fn scenes_drawn_in_one_frame_keep_their_own_previous_compilation() {
+    let provider = Arc::new(Provider(AtomicU64::new(0)));
+    let compile = |changed| {
+        let source = scene(0., changed, 2., provider.clone());
+        Arc::new(CompiledScene::new(source, 2., None).unwrap())
+    };
+    let (window, page) = (compile(false), compile(true));
+    let mut tiles = ScrollTiles::default();
+    for frame in 0..2 {
+        tiles.begin_frame();
+        for scene in [&window, &page] {
+            assert_eq!(
+                tiles.previous().map(std::ptr::from_ref),
+                (frame > 0).then_some(Arc::as_ptr(scene))
+            );
+            tiles.remember(scene);
+        }
+    }
+    tiles.begin_frame();
+    tiles.remember(&window);
+    tiles.begin_frame();
+    assert_eq!(tiles.last_compiled.len(), 1, "a closed page is released");
+}
