@@ -17,6 +17,12 @@ pub struct ShapedParagraph {
 pub trait TextProvider: Send + Sync {
     fn rasterize_run(&self, run: &crate::scene::TextRun) -> Vec<RasterizedGlyph>;
 
+    /// The boxes of the glyphs `rasterize_run` returns, without drawing them.
+    /// None means callers must rasterize the run to measure it.
+    fn run_ink(&self, _run: &crate::scene::TextRun) -> Option<Vec<GlyphInk>> {
+        None
+    }
+
     /// Optional paragraph shaping hook for advanced wrappers.
     ///
     /// Implementors that can expose shaping results should
@@ -438,6 +444,8 @@ pub struct JagTextProvider {
     /// generic family keyword. Protected by a `Mutex` because the
     /// `TextProvider` trait takes `&self`.
     font_cache: std::sync::Mutex<std::collections::HashMap<String, CachedFontSet>>,
+    /// Glyph boxes already measured, per font at one size.
+    glyph_boxes: GlyphBoxCache,
     /// Cache of system fallback faces by source character. The primary CSS
     /// face often resolves to Arial/System UI, which does not cover Indic
     /// scripts used by google.com language links.

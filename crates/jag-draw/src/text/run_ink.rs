@@ -1,5 +1,60 @@
+/// Where one glyph's mask sits, without the mask.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlyphInk {
+    pub source: Option<core::ops::Range<usize>>,
+    /// Top-left offset relative to the run origin.
+    pub offset: [f32; 2],
+    pub width: u32,
+    pub height: u32,
+}
+
+impl From<&RasterizedGlyph> for GlyphInk {
+    fn from(glyph: &RasterizedGlyph) -> Self {
+        Self {
+            source: glyph.source.clone(),
+            offset: glyph.offset,
+            width: glyph.mask.width(),
+            height: glyph.mask.height(),
+        }
+    }
+}
+
+impl CachedGlyph for GlyphInk {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+/// Glyph boxes of whole shaping contexts, so the fragments of one paragraph
+/// shape it once.
+static RUN_INK_CACHE: std::sync::OnceLock<GlyphRunCache<GlyphInk>> = std::sync::OnceLock::new();
+
+/// The boxes `rasterize_run_cached` would return for this run.
+fn measure_run_ink(provider: &dyn TextProvider, run: &crate::scene::TextRun) -> Vec<GlyphInk> {
+    let mut context = run.clone();
+    context.source = None;
+    let cache = RUN_INK_CACHE.get_or_init(|| GlyphRunCache::new(2048));
+    let key = glyph_run_key(provider, &context);
+    let ink = match cache.get(&key) {
+        Some(ink) => ink,
+        None => match provider.run_ink(&context) {
+            Some(ink) => cache.insert(key, ink),
+            None => {
+                return rasterize_run_cached(provider, run)
+                    .iter()
+                    .map(GlyphInk::from)
+                    .collect();
+            }
+        },
+    };
+    match &run.source {
+        Some(source) => slice_ink(&ink, source, run.size),
+        None => ink.to_vec(),
+    }
+}
+
 // Scroll tile indexing needs the exact ink bounds of offscreen text, but it
-// does not need to keep those glyph masks resident in the raster cache.
+// does not need the glyph masks.
 const GLYPH_INK_CACHE_ENTRIES: usize = 8192;
 const MAX_CACHED_INK_FEATURES: usize = 16;
 
@@ -61,7 +116,7 @@ fn ink_bounds_with_cache(
 ) -> crate::scene::Rect {
     let measure = || {
         glyph_ink_bounds(
-            &rasterize_run_cached(provider, run),
+            &measure_run_ink(provider, run),
             origin,
             dpi,
             run.logical_size,
@@ -85,7 +140,7 @@ fn ink_bounds_with_cache(
 }
 
 fn glyph_ink_bounds(
-    glyphs: &[RasterizedGlyph],
+    glyphs: &[GlyphInk],
     origin: [f32; 2],
     dpi: f32,
     logical_size: f32,
@@ -104,8 +159,8 @@ fn glyph_ink_bounds(
             Rect {
                 x,
                 y,
-                w: glyph.mask.width() as f32 / dpi,
-                h: glyph.mask.height() as f32 / dpi,
+                w: glyph.width as f32 / dpi,
+                h: glyph.height as f32 / dpi,
             }
         })
         .reduce(|a, b| {

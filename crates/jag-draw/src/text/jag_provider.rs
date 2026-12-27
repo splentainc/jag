@@ -5,171 +5,37 @@ impl TextProvider for JagTextProvider {
     }
 
     fn rasterize_run(&self, run: &crate::scene::TextRun) -> Vec<RasterizedGlyph> {
-        use swash::FontRef;
-        use swash::scale::{Render, ScaleContext, Source, StrikeWith};
-
-        let size = run.size.max(1.0);
         let antialiasing = self.antialiasing.for_run(run);
-        let face = self.select_face(run);
-        let mut segments = self.face_segments_for_run(run, &face);
-        if run.rtl == Some(true) {
-            segments.reverse();
-        }
+        self.place_glyphs(run, |scaler, glyph_id| {
+            let image = scaler.render(glyph_id)?;
+            let placement = image.placement;
+            let mask = self.swash_glyph_mask(
+                antialiasing,
+                image.content,
+                placement.width,
+                placement.height,
+                &image.data,
+            );
+            Some((placement, mask))
+        })
+        .into_iter()
+        .map(|(ink, mask)| RasterizedGlyph {
+            source: ink.source,
+            offset: ink.offset,
+            mask,
+        })
+        .collect()
+    }
 
-        // Build variation settings for variable fonts (wght, opsz, ital, slnt).
-        let requested_weight = run.weight.clamp(100.0, 900.0);
-        let raw_variations = Self::build_variations(requested_weight, run, run.style);
-        let mut renderer = Render::new(&[
-            Source::Outline,
-            Source::Bitmap(StrikeWith::BestFit),
-            Source::ColorBitmap(StrikeWith::BestFit),
-        ]);
-        if matches!(antialiasing, TextAntialiasing::Subpixel) {
-            renderer.format(swash::zeno::Format::Subpixel);
-        }
-        let stem_embolden = self.browser_stem_embolden_px(run, antialiasing);
-        if stem_embolden > 0.0 {
-            renderer.embolden(stem_embolden);
-        }
-
-        let mut out = Vec::new();
-        let mut pen_x: f32 = 0.0;
-
-        for segment in segments {
-            let text = &run.text[segment.start..segment.end];
-            if text.is_empty() {
-                continue;
-            }
-            let segment_x = pen_x;
-            let mut segment_advance = 0.0;
-
-            let shaped = {
-                use jag_text::shaping::hb_tag_from_bytes;
-                let hb_vars: Vec<_> = raw_variations
-                    .iter()
-                    .map(|(tag, val)| (hb_tag_from_bytes(tag), *val))
-                    .collect();
-                shape_styled_segment(run, text, &segment.face, &hb_vars)
-            };
-
-            let font_bytes = segment.face.borrowed_bytes();
-            let font_ref = FontRef::from_index(font_bytes, segment.face.index())
-                .expect("jag-text FontFace bytes should be a valid swash FontRef");
-            let norm_coords: Vec<swash::NormalizedCoord> = if raw_variations.is_empty() {
-                Vec::new()
-            } else {
-                font_ref
-                    .variations()
-                    .normalized_coords(&raw_variations)
-                    .collect()
-            };
-
-            let mut ctx = ScaleContext::new();
-            let mut builder = ctx.builder(font_ref).size(size).hint(true);
-            if !norm_coords.is_empty() {
-                builder = builder.normalized_coords(&norm_coords);
-            }
-            let mut scaler = builder.build();
-            let symbol_advance_floor = Self::browser_symbol_advance_floor(text, size);
-            let shaped_advance = shaped.width;
-            let glyph_x_adjust = symbol_advance_floor
-                .map(|floor| ((floor - shaped_advance).max(0.0)) * 0.5)
-                .unwrap_or(0.0);
-
-            for idx in 0..shaped.glyphs.len() {
-                let cluster = shaped.clusters[idx] as usize;
-                let end = shaped
-                    .clusters
-                    .iter()
-                    .map(|&byte| byte as usize)
-                    .filter(|&byte| byte > cluster)
-                    .min()
-                    .unwrap_or(text.len());
-                let source = Some(segment.start + cluster..segment.start + end);
-                let glyph_id = shaped.glyphs[idx];
-                let advance = shaped.advances[idx];
-                let glyph_pos = shaped.positions[idx];
-
-                if glyph_id == 0 {
-                    let cluster_byte = shaped.clusters[idx] as usize;
-                    let emoji_bytes = self.fallback_emoji_font().map(|f| f.borrowed_bytes());
-                    let emoji_rendered = emoji_bytes.as_ref().and_then(|eb| {
-                        let ch = text[cluster_byte..].chars().next()?;
-                        let emoji_font_ref = FontRef::from_index(eb, 0)?;
-                        let emoji_gid = emoji_font_ref.charmap().map(ch);
-                        if emoji_gid == 0 {
-                            return None;
-                        }
-                        let mut emoji_ctx = ScaleContext::new();
-                        let mut emoji_scaler = emoji_ctx
-                            .builder(emoji_font_ref)
-                            .size(size)
-                            .hint(false)
-                            .build();
-                        let emoji_renderer = Render::new(&[
-                            Source::ColorOutline(0),
-                            Source::ColorBitmap(StrikeWith::BestFit),
-                            Source::Bitmap(StrikeWith::BestFit),
-                            Source::Outline,
-                        ]);
-                        let img = emoji_renderer.render(&mut emoji_scaler, emoji_gid)?;
-                        let w = img.placement.width;
-                        let h = img.placement.height;
-                        if w == 0 || h == 0 {
-                            return None;
-                        }
-                        let mask =
-                            self.swash_glyph_mask(antialiasing, img.content, w, h, &img.data);
-                        let ox = segment_x
-                            + glyph_x_adjust
-                            + glyph_pos.x_offset
-                            + img.placement.left as f32;
-                        let oy = glyph_pos.y_offset - img.placement.top as f32;
-                        out.push(RasterizedGlyph {
-                            source: source.clone(),
-                            offset: [ox, oy],
-                            mask,
-                        });
-                        Some(w as f32)
-                    });
-
-                    if let Some(emoji_width) = emoji_rendered {
-                        segment_advance += emoji_width;
-                    } else {
-                        segment_advance += size * 0.5;
-                    }
-                    continue;
-                }
-
-                if let Some(img) = renderer.render(&mut scaler, glyph_id) {
-                    let w = img.placement.width;
-                    let h = img.placement.height;
-                    if w > 0 && h > 0 {
-                        let mask =
-                            self.swash_glyph_mask(antialiasing, img.content, w, h, &img.data);
-
-                        let ox = segment_x
-                            + glyph_x_adjust
-                            + glyph_pos.x_offset
-                            + img.placement.left as f32;
-                        let oy = glyph_pos.y_offset - img.placement.top as f32;
-                        out.push(RasterizedGlyph {
-                            source: source.clone(),
-                            offset: [ox, oy],
-                            mask,
-                        });
-                    }
-                }
-
-                segment_advance += advance;
-            }
-            if let Some(floor) = symbol_advance_floor {
-                segment_advance = segment_advance.max(floor);
-            }
-            pen_x = segment_x + segment_advance;
-        }
-
-        out
+    fn run_ink(&self, run: &crate::scene::TextRun) -> Option<Vec<GlyphInk>> {
+        Some(
+            self.place_glyphs(run, |scaler, glyph_id| {
+                Some((scaler.placement(glyph_id, &self.glyph_boxes)?, ()))
+            })
+            .into_iter()
+            .map(|(ink, ())| ink)
+            .collect(),
+        )
     }
 
     fn shape_paragraph(&self, text: &str, size_px: f32) -> Option<ShapedParagraph> {

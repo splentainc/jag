@@ -1,5 +1,51 @@
-/// Select glyphs by source identity. Only a glyph shared by multiple source
-/// ranges (a ligature) is clipped; ordinary italic overhang remains intact.
+/// The columns of a glyph that belong to a source slice, or None when it has
+/// none. Only a glyph shared by multiple source ranges (a ligature) is
+/// clipped; ordinary italic overhang remains intact.
+fn slice_columns(
+    source: Option<&core::ops::Range<usize>>,
+    left_edge: f32,
+    width: u32,
+    slice: &crate::scene::TextSourceSlice,
+    size: f32,
+) -> Option<core::ops::Range<u32>> {
+    let source = source?;
+    if source.start >= slice.bytes.end || source.end <= slice.bytes.start {
+        return None;
+    }
+    if source.start >= slice.bytes.start && source.end <= slice.bytes.end {
+        return Some(0..width);
+    }
+    let column = |x: f32| ((x * size - left_edge).round().clamp(0.0, width as f32)) as u32;
+    let columns = slice.clip_start.map_or(0, column)..slice.clip_end.map_or(width, column);
+    (columns.start < columns.end).then_some(columns)
+}
+
+fn slice_ink(
+    glyphs: &[GlyphInk],
+    slice: &crate::scene::TextSourceSlice,
+    size: f32,
+) -> Vec<GlyphInk> {
+    glyphs
+        .iter()
+        .filter_map(|glyph| {
+            let columns = slice_columns(
+                glyph.source.as_ref(),
+                glyph.offset[0],
+                glyph.width,
+                slice,
+                size,
+            )?;
+            Some(GlyphInk {
+                source: glyph.source.clone(),
+                offset: [glyph.offset[0] + columns.start as f32, glyph.offset[1]],
+                width: columns.end - columns.start,
+                height: glyph.height,
+            })
+        })
+        .collect()
+}
+
+/// Select glyphs by source identity.
 fn slice_glyphs(
     glyphs: &[RasterizedGlyph],
     slice: &crate::scene::TextSourceSlice,
@@ -8,30 +54,14 @@ fn slice_glyphs(
     glyphs
         .iter()
         .filter_map(|glyph| {
-            let source = glyph.source.as_ref()?;
-            if source.start >= slice.bytes.end || source.end <= slice.bytes.start {
-                return None;
-            }
-            if source.start >= slice.bytes.start && source.end <= slice.bytes.end {
-                return Some(glyph.clone());
-            }
             let (width, height, data, bpp) = match &glyph.mask {
                 GlyphMask::Subpixel(m) => (m.width, m.height, &m.data, m.bytes_per_pixel()),
                 GlyphMask::Color(m) => (m.width, m.height, &m.data, m.bytes_per_pixel()),
             };
-            let left = slice.clip_start.map_or(0, |x| {
-                ((x * size - glyph.offset[0])
-                    .round()
-                    .clamp(0.0, width as f32)) as u32
-            });
-            let right = slice.clip_end.map_or(width, |x| {
-                ((x * size - glyph.offset[0])
-                    .round()
-                    .clamp(0.0, width as f32)) as u32
-            });
-            if left >= right {
-                return None;
-            }
+            let core::ops::Range {
+                start: left,
+                end: right,
+            } = slice_columns(glyph.source.as_ref(), glyph.offset[0], width, slice, size)?;
             if left == 0 && right == width {
                 return Some(glyph.clone());
             }

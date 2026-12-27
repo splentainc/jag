@@ -75,9 +75,10 @@ struct GlyphRunKey {
     provider_id: usize,
 }
 
-static GLYPH_RUN_CACHE: std::sync::OnceLock<GlyphRunCache> = std::sync::OnceLock::new();
+static GLYPH_RUN_CACHE: std::sync::OnceLock<GlyphRunCache<RasterizedGlyph>> =
+    std::sync::OnceLock::new();
 
-fn global_glyph_run_cache() -> &'static GlyphRunCache {
+fn global_glyph_run_cache() -> &'static GlyphRunCache<RasterizedGlyph> {
     GLYPH_RUN_CACHE.get_or_init(|| GlyphRunCache::new(2048))
 }
 
@@ -89,6 +90,9 @@ pub fn invalidate_glyph_run_cache() {
     global_glyph_run_cache().clear();
     if let Some(cache) = GLYPH_INK_CACHE.get() {
         *cache.lock().unwrap() = GlyphInkCache::default();
+    }
+    if let Some(cache) = RUN_INK_CACHE.get() {
+        cache.clear();
     }
 }
 

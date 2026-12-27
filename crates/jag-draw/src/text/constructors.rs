@@ -11,6 +11,7 @@ impl JagTextProvider {
             antialiasing: TextAntialiasing::platform_default(),
             font_db: None,
             font_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            glyph_boxes: Default::default(),
             char_fallback_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             font_generation: std::sync::atomic::AtomicU64::new(0),
         })
@@ -34,6 +35,7 @@ impl JagTextProvider {
             antialiasing: TextAntialiasing::platform_default(),
             font_db: None,
             font_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            glyph_boxes: Default::default(),
             char_fallback_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             font_generation: std::sync::atomic::AtomicU64::new(0),
         })
@@ -175,6 +177,7 @@ impl JagTextProvider {
             antialiasing: TextAntialiasing::platform_default(),
             font_db: Some(db),
             font_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
+            glyph_boxes: Default::default(),
             char_fallback_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             font_generation: std::sync::atomic::AtomicU64::new(0),
         })

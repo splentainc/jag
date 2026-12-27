@@ -51,13 +51,41 @@ fn run_cache_bounds_mask_bytes_not_just_entry_count() {
 #[test]
 fn run_cache_evicts_least_recent_use_without_a_whole_cache_clear() {
     let cache = GlyphRunCache::new(2);
-    let hot = cache.insert(key(1), Vec::new());
+    let hot = cache.insert(key(1), Vec::<RasterizedGlyph>::new());
     cache.insert(key(2), Vec::new());
     assert!(Arc::ptr_eq(&hot, &cache.get(&key(1)).unwrap()));
     cache.insert(key(3), Vec::new());
     assert!(cache.get(&key(2)).is_none());
     assert!(Arc::ptr_eq(&hot, &cache.get(&key(1)).unwrap()));
     assert!(cache.get(&key(3)).is_some());
+}
+
+#[test]
+fn run_cache_reuses_slots_and_keeps_use_order_through_mixed_reads_and_evictions() {
+    let cache = GlyphRunCache::new(3);
+    let mut model: Vec<u64> = Vec::new();
+    for step in 0..500u64 {
+        let id = step * step % 7;
+        if step % 3 == 0 {
+            assert_eq!(cache.get(&key(id)).is_some(), model.contains(&id), "{step}");
+            if !model.contains(&id) {
+                continue;
+            }
+        } else {
+            cache.insert(key(id), masks(8 * 1024));
+        }
+        model.retain(|&kept| kept != id);
+        model.push(id);
+        if model.len() > 3 {
+            model.remove(0);
+        }
+        let state = cache.state.lock().unwrap();
+        assert!(state.slots.len() <= 3);
+        assert!(model.iter().all(|&kept| state.map.contains_key(&key(kept))));
+        assert_eq!(state.map.len(), model.len());
+        let bytes: usize = state.slots.iter().flatten().map(|run| run.bytes).sum();
+        assert_eq!(state.bytes, bytes);
+    }
 }
 
 #[test]

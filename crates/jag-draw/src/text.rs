@@ -212,6 +212,7 @@ include!("text/fallback.rs");
 include!("text/fallback_tests.rs");
 include!("text/font_selection.rs");
 include!("text/variations.rs");
+include!("text/glyph_placement.rs");
 include!("text/jag_provider.rs");
 include!("text/tests.rs");
 
@@ -230,3 +231,7 @@ mod source_cache_tests;
 #[cfg(test)]
 #[path = "text/run_cache_tests.rs"]
 mod run_cache_tests;
+
+#[cfg(test)]
+#[path = "text/run_ink_tests.rs"]
+mod run_ink_tests;
