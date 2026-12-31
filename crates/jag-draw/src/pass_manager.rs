@@ -270,7 +270,7 @@ pub struct PassManager {
     text_mask_atlas_view: wgpu::TextureView,
     text_bind_group: wgpu::BindGroup,
     text_atlas_upload: Vec<u8>,
-    text_atlas_trim: text_prep::UploadTrim,
+    text_atlas_trim: text_atlas::UploadTrim,
     // Track atlas region used in previous frame for efficient clearing
     prev_atlas_max_x: u32,
     prev_atlas_max_y: u32,
@@ -312,6 +312,7 @@ mod box_shadow;
 mod composite_resources;
 mod draw_shapes;
 mod filter;
+mod offscreen_shadows;
 mod paint_root;
 mod paint_root_gradients;
 mod quad_prep;
@@ -322,6 +323,7 @@ mod rounded;
 mod scrim_cutout;
 mod setup;
 mod targets;
+mod text_atlas;
 mod text_prep;
 
 mod external_bindings;

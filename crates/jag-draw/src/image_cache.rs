@@ -182,8 +182,8 @@ impl ImageCache {
     }
 
     /// Start loading an image if not already in cache.
-    /// Marks it as Loading immediately and decodes pixels on a background
-    /// thread. The render thread uploads completed decodes via
+    /// Marks it as Loading immediately and decodes pixels on the shared decode
+    /// pool. The render thread uploads completed decodes via
     /// [`Self::poll_decoded`].
     pub fn start_load(&mut self, path: &Path) -> bool {
         let key = CacheKey::new(path);
@@ -198,7 +198,7 @@ impl ImageCache {
         let max_tex_size = self.max_tex_size;
         let tx = self.decode_tx.clone();
         let stamp = crate::AssetStamp::read(&path);
-        std::thread::spawn(move || {
+        crate::decode_pool::submit(move || {
             let result = match decode_image_file(&path, max_tex_size) {
                 Some((rgba, width, height)) => DecodedImageResult::Ready {
                     path,

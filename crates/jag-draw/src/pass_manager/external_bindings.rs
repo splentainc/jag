@@ -155,3 +155,53 @@ impl PassManager {
         self.external_textures.len()
     }
 }
+
+/// Registrations held without a [`PassManager`]: a recording-only surface
+/// collects canvas textures here, so binding one never compiles pipelines.
+impl ExternalTextureBindings {
+    pub fn register_linear_with_lifetime(
+        &mut self,
+        id: crate::ExternalTextureId,
+        view: wgpu::TextureView,
+        owner: Arc<dyn std::any::Any + Send + Sync>,
+        lifetime: std::sync::Weak<()>,
+    ) {
+        self.views.insert(id, Arc::new(view));
+        self.linear.insert(id);
+        self.owners.insert(id, owner);
+        self.lifetimes.insert(id, lifetime);
+    }
+    /// The same bindings plus frame leases, as
+    /// [`PassManager::snapshot_external_textures`] takes them.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            _leases: self
+                .lifetimes
+                .values()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect(),
+            ..self.clone()
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty()
+    }
+    pub fn remove(&mut self, id: crate::ExternalTextureId) {
+        self.views.remove(&id);
+        self.linear.remove(&id);
+        self.owners.remove(&id);
+        self.lifetimes.remove(&id);
+    }
+    pub fn prune_expired(&mut self) -> usize {
+        let expired: Vec<_> = self
+            .lifetimes
+            .iter()
+            .filter(|(_, lifetime)| lifetime.strong_count() == 0)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &expired {
+            self.remove(*id);
+        }
+        expired.len()
+    }
+}

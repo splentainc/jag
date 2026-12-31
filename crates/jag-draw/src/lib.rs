@@ -105,6 +105,7 @@ impl GraphicsEngine {
 mod box_shadow;
 mod color; // sRGB conversion helpers for ColorLinPremul
 mod compositor;
+mod decode_pool;
 mod display_list;
 mod dpi;
 mod hit_test;
@@ -123,7 +124,8 @@ mod text_layout;
 mod upload;
 
 pub use box_shadow::{
-    ShadowInstance, Y_SAMPLES as BOX_SHADOW_Y_SAMPLES, rounded_box_shadow_coverage,
+    SHADOW_INSTANCE_ATTRIBUTES, ShadowInstance, Y_SAMPLES as BOX_SHADOW_Y_SAMPLES,
+    outside_owner_coverage, rounded_box_shadow_coverage,
 };
 pub use compositor::*;
 pub use display_list::*;

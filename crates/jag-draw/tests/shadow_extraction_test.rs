@@ -43,6 +43,7 @@ fn sample_spec() -> BoxShadowSpec {
             b: 0.3,
             a: 0.5,
         },
+        knockout: false,
     }
 }
 

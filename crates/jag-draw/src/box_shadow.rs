@@ -26,7 +26,8 @@ const UNCLIPPED_MAX: [f32; 2] = [1.0e9, 1.0e9];
 /// Per-shadow GPU instance consumed by `SHADOW_INSTANCE_WGSL`. One instance =
 /// one expanded quad; the fragment shader computes coverage analytically.
 ///
-/// Layout must match the shader's vertex attributes (locations 0..6).
+/// Layout must match the shader's vertex attributes (locations 0..10), which
+/// [`SHADOW_INSTANCE_ATTRIBUTES`] declares once for both shadow pipelines.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct ShadowInstance {
@@ -44,6 +45,42 @@ pub struct ShadowInstance {
     pub clip_max: [f32; 2],
     /// Clip corner radii `(tl, tr, br, bl)` in world pixels.
     pub clip_radii: [f32; 4],
+    /// Knocked-out owner in its local space: `(center_x, center_y, half_w,
+    /// half_h)`. A zero half size means the shadow cuts nothing out.
+    pub owner: [f32; 4],
+    /// Owner corner radii `(tl, tr, br, bl)` in local units.
+    pub owner_radii: [f32; 4],
+    /// World-to-local transform `[a, b, c, d]`: `x = a*wx + c*wy + e`,
+    /// `y = b*wx + d*wy + f`. Affine, so the vertex stage maps each corner and
+    /// the interpolated local point is exact for any rotation or skew.
+    pub owner_inverse: [f32; 4],
+    /// World-to-local translation `[e, f]`.
+    pub owner_inverse_translate: [f32; 2],
+}
+
+/// Vertex attributes of [`ShadowInstance`], shared by both shadow pipelines.
+pub const SHADOW_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2,
+    5 => Float32x2, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4,
+    10 => Float32x2,
+];
+
+/// Inverse of an affine `[a, b, c, d, e, f]`, or `None` when it collapses.
+fn invert(t: Transform2D) -> Option<[f32; 6]> {
+    let [a, b, c, d, e, f] = t.m;
+    let det = a * d - b * c;
+    if det.abs() < 1.0e-12 || !det.is_finite() {
+        return None;
+    }
+    let inv = 1.0 / det;
+    Some([
+        d * inv,
+        -b * inv,
+        -c * inv,
+        a * inv,
+        (c * f - d * e) * inv,
+        (b * e - a * f) * inv,
+    ])
 }
 
 #[inline]
@@ -141,6 +178,20 @@ impl ShadowInstance {
                 (min, max, radii)
             })
             .unwrap_or((UNCLIPPED_MIN, UNCLIPPED_MAX, [0.0; 4]));
+        let knockout = spec.knockout.then(|| invert(transform)).flatten();
+        let (owner, owner_radii, inverse) = match knockout {
+            Some(inverse) => (
+                [r.x + r.w * 0.5, r.y + r.h * 0.5, r.w * 0.5, r.h * 0.5],
+                [
+                    rrect.radii.tl,
+                    rrect.radii.tr,
+                    rrect.radii.br,
+                    rrect.radii.bl,
+                ],
+                inverse,
+            ),
+            None => ([0.0; 4], [0.0; 4], [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        };
         Self {
             lower,
             upper,
@@ -149,8 +200,36 @@ impl ShadowInstance {
             clip_min,
             clip_max,
             clip_radii,
+            owner,
+            owner_radii,
+            owner_inverse: [inverse[0], inverse[1], inverse[2], inverse[3]],
+            owner_inverse_translate: [inverse[4], inverse[5]],
         }
     }
+}
+
+/// Fraction of a pixel outside a knocked-out owner: the CPU twin of the
+/// shader's `outside_owner`, which MUST stay in lockstep with it.
+///
+/// `p` is the point relative to the owner's centre in local units, `half` the
+/// owner's half size, `radii` its `(tl, tr, br, bl)` corners (each clamped to
+/// half the shorter side, as the CPU mask did) and `pixel` the local size of
+/// one device pixel. A zero `half` knocks nothing out.
+pub fn outside_owner_coverage(p: [f32; 2], half: [f32; 2], radii: [f32; 4], pixel: f32) -> f32 {
+    if half[0] <= 0.0 || half[1] <= 0.0 {
+        return 1.0;
+    }
+    let radius = match (p[0] < 0.0, p[1] < 0.0) {
+        (true, true) => radii[0],
+        (false, true) => radii[1],
+        (false, false) => radii[2],
+        (true, false) => radii[3],
+    }
+    .clamp(0.0, half[0].min(half[1]));
+    let q = [p[0].abs() - half[0] + radius, p[1].abs() - half[1] + radius];
+    let outside = (q[0].max(0.0).powi(2) + q[1].max(0.0).powi(2)).sqrt();
+    let distance = outside + q[0].max(q[1]).min(0.0) - radius;
+    (0.5 + distance / pixel.max(1.0e-6)).clamp(0.0, 1.0)
 }
 
 /// Number of Gaussian-weighted samples taken across the y axis to trace the

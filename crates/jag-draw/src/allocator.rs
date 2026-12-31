@@ -1,5 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+#[path = "allocator_pool.rs"]
+mod pool;
+use pool::ResourcePool;
 
 use crate::gpu_texture::{Texture2dSpec, create_default_texture_view, create_texture_2d};
 use crate::gpu_transfer::allocate_buffer_resource;
@@ -54,8 +57,10 @@ const IDLE_TEXTURE_FRAMES: u64 = 240;
 /// Simple render allocator with basic pooling for textures and buffers.
 pub struct RenderAllocator {
     device: Arc<wgpu::Device>,
+    /// Bounded in bytes by the largest idle texture and in age by frames.
     texture_pool: IdlePool<wgpu::Texture>,
-    buffer_pool: HashMap<BufKey, Vec<wgpu::Buffer>>,
+    /// LRU, bounded in bytes and in entries.
+    buffer_pool: ResourcePool<BufKey, wgpu::Buffer>,
 }
 
 /// Idle items by key, bounded in bytes and in age; the oldest released are
@@ -193,7 +198,7 @@ impl RenderAllocator {
         Self {
             device,
             texture_pool: IdlePool::new(MIN_IDLE_TEXTURE_BYTES),
-            buffer_pool: HashMap::new(),
+            buffer_pool: ResourcePool::new(16 * 1024 * 1024, 128),
         }
     }
 
@@ -211,7 +216,7 @@ impl RenderAllocator {
     }
 
     pub fn end_frame(&mut self) {
-        // placeholder for returning transients automatically in the future
+        // Callers explicitly release resources after their last encoded use.
     }
 
     pub fn allocate_texture(&mut self, key: TexKey) -> OwnedTexture {
@@ -234,6 +239,7 @@ impl RenderAllocator {
     pub fn release_texture(&mut self, tex: OwnedTexture) {
         // A dropped texture is freed once the GPU has finished with it.
         self.texture_pool.put(tex.key, tex.texture);
+        self.profile_idle_storage();
     }
 
     pub fn allocate_buffer(&mut self, key: BufKey) -> OwnedBuffer {
@@ -241,18 +247,25 @@ impl RenderAllocator {
             size: pooled_buffer_size(key.size),
             usage: key.usage,
         };
-        let entry = self.buffer_pool.entry(key).or_default();
-        let buffer = entry.pop().unwrap_or_else(|| {
+        let buffer = self.buffer_pool.take(&key).unwrap_or_else(|| {
             allocate_buffer_resource(&self.device, "alloc:buf", key.size, key.usage)
         });
         OwnedBuffer { buffer, key }
     }
 
     pub fn release_buffer(&mut self, buf: OwnedBuffer) {
-        self.buffer_pool
-            .entry(buf.key)
-            .or_default()
-            .push(buf.buffer);
+        self.buffer_pool.put(buf.key, buf.buffer, buf.key.size);
+        self.profile_idle_storage();
+    }
+
+    fn profile_idle_storage(&self) {
+        if std::env::var_os("JAG_PROFILE_ALLOCATOR").is_some() {
+            eprintln!(
+                "[gpu-idle-pool] textures={} buffers={}",
+                self.texture_pool.bytes,
+                self.buffer_pool.bytes()
+            );
+        }
     }
 }
 

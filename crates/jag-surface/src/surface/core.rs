@@ -48,7 +48,7 @@ impl JagSurface {
         queue: Arc<wgpu::Queue>,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
-        let pass = PassManager::new(device.clone(), surface_format);
+        let pass = super::deferred_pass::DeferredPass::new(device.clone(), surface_format);
         let allocator = RenderAllocator::new(device.clone());
 
         Self {
@@ -99,6 +99,30 @@ impl JagSurface {
     }
     pub fn pass_manager(&mut self) -> &mut PassManager {
         &mut self.pass
+    }
+    /// Recording-only hosts can bind canvas textures and forward the bindings
+    /// without constructing GPU passes.
+    pub fn register_linear_external_texture_with_lifetime(
+        &mut self,
+        id: jag_draw::ExternalTextureId,
+        view: wgpu::TextureView,
+        owner: Arc<dyn std::any::Any + Send + Sync>,
+        lifetime: std::sync::Weak<()>,
+    ) {
+        self.pass
+            .register_linear_external_texture_with_lifetime(id, view, owner, lifetime);
+    }
+    pub fn snapshot_external_textures(&self) -> jag_draw::ExternalTextureBindings {
+        self.pass.snapshot_external_textures()
+    }
+    pub fn clear_external_textures(&mut self) {
+        self.pass.clear_external_textures();
+    }
+    pub fn remove_external_texture(&mut self, id: jag_draw::ExternalTextureId) {
+        self.pass.remove_external_texture(id);
+    }
+    pub fn prune_expired_external_textures(&mut self) -> usize {
+        self.pass.prune_expired_external_textures()
     }
     pub fn has_pending_image_loads(&self) -> bool {
         self.pending_image_loads

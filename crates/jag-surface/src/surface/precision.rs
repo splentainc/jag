@@ -1,10 +1,11 @@
 //! Float composition with explicit native-linear or browser-sRGB blending.
+use super::deferred_pass::DeferredPass;
 use super::{
     JagSurface,
     opacity::{EffectGroupLookup, LayerGeometry},
 };
 use anyhow::Result;
-use jag_draw::{Command, ExternalTextureId, PassManager, SurfaceEffect, TextProvider, wgpu};
+use jag_draw::{Command, ExternalTextureId, SurfaceEffect, TextProvider, wgpu};
 use std::sync::Arc;
 
 impl JagSurface {
@@ -27,6 +28,27 @@ impl JagSurface {
         self.set_web_color_composition(true);
     }
 
+    /// Compile the passes a web page draws with on worker threads now, not in
+    /// its first frame: the page pass and the float pass that effect groups
+    /// (opacity, filters) render through. A host calls this right after
+    /// creating the surface, so the compile overlaps page preparation.
+    pub fn prewarm_web_passes(&mut self) {
+        self.enable_web_color_composition();
+        self.pass.prewarm();
+        let device = self.device.clone();
+        let web = self.web_srgb_composition;
+        self.extended_group_pass
+            .get_or_insert_with(|| {
+                DeferredPass::with_color_space(
+                    device,
+                    wgpu::TextureFormat::Rgba16Float,
+                    wgpu::TextureFormat::Rgba16Float,
+                    web,
+                )
+            })
+            .prewarm();
+    }
+
     /// Select the page blend space when a host switches between web and native IR.
     pub fn set_web_color_composition(&mut self, enabled: bool) {
         if self.web_srgb_composition == enabled {
@@ -41,19 +63,22 @@ impl JagSurface {
         self.extended_color_composition =
             self.web_srgb_composition || self.native_extended_color_composition;
         let mut pass = if self.extended_color_composition {
-            PassManager::new_with_color_space(
+            DeferredPass::with_color_space(
                 self.device.clone(),
                 self.surface_format,
                 wgpu::TextureFormat::Rgba16Float,
                 self.web_srgb_composition,
             )
         } else {
-            PassManager::new(self.device.clone(), self.surface_format)
+            DeferredPass::new(self.device.clone(), self.surface_format)
         };
-        self.pass.copy_external_textures_to(&mut pass);
-        pass.set_scroll_offset(self.pass.scroll_offset());
-        std::mem::swap(&mut self.pass.image_cache, &mut pass.image_cache);
-        std::mem::swap(&mut self.pass.svg_cache, &mut pass.svg_cache);
+        pass.adopt_unbound_from(&mut self.pass);
+        if let Some(old) = self.pass.get_mut() {
+            old.copy_external_textures_to(&mut pass);
+            pass.set_scroll_offset(old.scroll_offset());
+            std::mem::swap(&mut old.image_cache, &mut pass.image_cache);
+            std::mem::swap(&mut old.svg_cache, &mut pass.svg_cache);
+        }
         self.pass = pass;
         self.frame_cache = None;
         self.retained_layers.clear();
@@ -87,7 +112,7 @@ impl JagSurface {
         // Effect groups use the root's precision and blend space. A cached
         // float-target pass keeps its shader formats and transfer consistent.
         let mut group_pass = self.extended_group_pass.take().unwrap_or_else(|| {
-            PassManager::new_with_color_space(
+            DeferredPass::with_color_space(
                 self.device.clone(),
                 wgpu::TextureFormat::Rgba16Float,
                 wgpu::TextureFormat::Rgba16Float,

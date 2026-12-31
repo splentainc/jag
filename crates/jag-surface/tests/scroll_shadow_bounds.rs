@@ -38,6 +38,7 @@ fn shadow(c: &mut Canvas, y: f32, blur: f32, spread: f32) {
             blur_radius: blur,
             spread,
             color: ColorLinPremul::from_srgba_u8([30, 50, 80, 180]),
+            knockout: false,
         },
         1,
     );
